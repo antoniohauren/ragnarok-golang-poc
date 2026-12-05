@@ -324,10 +324,11 @@ func (s *CharServer) makeChar(sess *charSession, p []byte) error {
 	c := &Character{
 		ID: s.nextID, AccountID: sess.auth.AccountID, Slot: slot, Name: name, Class: uint16(job),
 		BaseLevel: 1, JobLevel: 1, Str: 1, Agi: 1, Vit: 1, Int: 1, Dex: 1, Luk: 1,
-		HP: 40 * 101 / 100, MaxHP: 40 * 101 / 100, SP: 11 * 101 / 100, MaxSP: 11 * 101 / 100,
 		StatusPoint: startStatPoints, Hair: hair, HairColor: hairColor, Sex: sex,
 		Map: start.Map, X: start.X, Y: start.Y,
 	}
+	c.MaxHP, c.MaxSP = maxHPSP(c)
+	c.HP, c.SP = c.MaxHP, c.MaxSP
 	s.nextID++
 	s.chars[c.ID] = c
 	s.names[key] = true

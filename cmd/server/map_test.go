@@ -62,7 +62,7 @@ func TestMapEnter(t *testing.T) {
 	if b := read(t, m, 6); le.Uint16(b) != 0xbc || b[4] != 1 || b[5] != 2 {
 		t.Fatalf("status up: % x", b)
 	}
-	read(t, m, 44+3*8)
+	read(t, m, 44+5*8)
 	m.Write([]byte{0xbb, 0x00, spZeny, 0x00, 1})
 	if b := read(t, m, 6); le.Uint16(b) != 0xbc || b[4] != 0 {
 		t.Fatalf("bad status up: % x", b)
@@ -147,7 +147,7 @@ func TestStatusUp(t *testing.T) {
 	if b := read(t, cli, 6); b[4] != 1 || b[5] != 11 {
 		t.Fatalf("ack % x", b)
 	}
-	b := read(t, cli, 44+3*8) // ZC_STATUS + status point, ustr, max weight; no SP_BASELEVEL (level-up effect)
+	b := read(t, cli, 44+5*8) // ZC_STATUS + status point, ustr, max weight, max hp, max sp; no SP_BASELEVEL (level-up effect)
 	if le.Uint16(b) != 0xbd || le.Uint16(b[44+2:]) != spStatusPoint || le.Uint16(b[52+2:]) != spUStr || le.Uint16(b[60+2:]) != spMaxWeight {
 		t.Fatalf("update % x", b)
 	}
@@ -205,5 +205,22 @@ func TestPlayersSeeEachOther(t *testing.T) {
 	go s.leave(b)
 	if p := readCmd(ca, 7, 0x80); le.Uint32(p[2:]) != 2 || p[6] != 2 {
 		t.Fatalf("vanish % x", p)
+	}
+}
+
+func TestStatusUpMaxHPSP(t *testing.T) {
+	if hp, sp := maxHPSP(&Character{BaseLevel: 1, Vit: 1, Int: 1}); hp != 40 || sp != 11 {
+		t.Fatalf("level 1: hp %d sp %d", hp, sp)
+	}
+	c := &Character{BaseLevel: 10, Vit: 1, Int: 1, HP: 50, StatusPoint: 10}
+	srv, cli := net.Pipe()
+	defer cli.Close()
+	go NewMapServer(NewCharServer(nil)).statusUp(&mapSession{conn: srv, char: c}, spStr+2, 1) // VIT 1 -> 2
+	b := read(t, cli, 6+44+5*8)
+	if p := b[6+44+3*8:]; le.Uint16(p[2:]) != spMaxHP || le.Uint32(p[4:]) != 85*102/100 || le.Uint16(p[10:]) != spMaxSP || le.Uint32(p[12:]) != 20*101/100 {
+		t.Fatalf("max hp/sp % x", p)
+	}
+	if c.MaxHP != 86 || c.HP != 50 {
+		t.Fatalf("hp %d/%d", c.HP, c.MaxHP)
 	}
 }

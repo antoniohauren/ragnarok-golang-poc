@@ -118,8 +118,14 @@ func statCost(v int) int { return (v-1)/10 + 2 }
 
 const maxStat = 99 // shortcut: novice cap; rathena max_parameter varies by job class.
 
+// maxHPSP is renewal status_calc_maxhp/maxsp without gear or skills: job base * (100 + VIT or INT) / 100.
+// shortcut: novice base only (35+5*lv HP, 10+lv SP, old job_db1 formula); load db/re/job_basepoints.yml when other jobs exist.
+func maxHPSP(c *Character) (hp, sp int64) {
+	lv := int64(c.BaseLevel)
+	return (35 + 5*lv) * (100 + int64(c.Vit)) / 100, (10 + lv) * (100 + int64(c.Int)) / 100
+}
+
 // statusUp raises one stat like rathena pc_statusup and answers ZC_STATUS_CHANGE_ACK (0xbc).
-// shortcut: MaxHP/MaxSP are not recalculated from VIT/INT.
 func (s *MapServer) statusUp(sess *mapSession, id uint16, amount int) error {
 	s.Char.mu.Lock()
 	c := sess.char
@@ -135,6 +141,7 @@ func (s *MapServer) statusUp(sess *mapSession, id uint16, amount int) error {
 			*stat++
 		}
 		ok = raised > 0
+		c.MaxHP, c.MaxSP = maxHPSP(c) // current HP/SP stay as they are, like rathena
 	}
 	ack := []byte{0xbc, 0x00, byte(id), byte(id >> 8), 0, 0}
 	var out []byte
@@ -145,6 +152,8 @@ func (s *MapServer) statusUp(sess *mapSession, id uint16, amount int) error {
 		out = append(out, parChange(spStatusPoint, int32(c.StatusPoint))...)
 		out = append(out, parChange(uint16(spUStr+id-spStr), int32(statCost(int(*stat))))...)
 		out = append(out, parChange(spMaxWeight, maxWeight(c))...)
+		out = append(out, parChange(spMaxHP, int32(c.MaxHP))...)
+		out = append(out, parChange(spMaxSP, int32(c.MaxSP))...)
 	} else {
 		out = ack
 	}
