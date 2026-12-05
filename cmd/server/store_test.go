@@ -247,12 +247,21 @@ func TestSQLStore(t *testing.T) {
 		t.Fatalf("name taken: %v %v", taken, err)
 	}
 	// an item rathena wrote that this server does not know must survive a save
-	if _, err := s.db.Exec("INSERT INTO `inventory` (`char_id`, `nameid`, `amount`, `identify`) VALUES (?, 501, 5, 1)", c.ID); err != nil {
+	if _, err := s.db.Exec("INSERT INTO `inventory` (`char_id`, `nameid`, `amount`, `identify`) VALUES (?, 909, 5, 1)", c.ID); err != nil {
 		t.Fatal(err)
+	}
+	// so must the columns this server does not model of an item it knows
+	if _, err := s.db.Exec("INSERT INTO `inventory` (`char_id`, `nameid`, `amount`, `identify`, `refine`, `card0`, `bound`, `unique_id`, `option_val0`) "+
+		"VALUES (?, 1207, 1, 1, 7, 4001, 1, 18446744073709551615, -5)", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.loadItems(c.ID)
+	if err != nil || len(loaded) != 1 || loaded[0].Refine != 7 || loaded[0].Cards[0] != 4001 {
+		t.Fatalf("load rathena item: %+v %v", loaded, err)
 	}
 
 	c.BaseLevel, c.Str, c.StatusPoint, c.X, c.Y = 5, 9, 3, 30, 40
-	c.Items = []Item{{ID: 1201, Equip: eqpHandR}, {ID: 2301}}
+	c.Items = []Item{{ID: 1201, Amount: 1, Equip: eqpHandR, Identify: 1}, {ID: 2301, Amount: 1, Identify: 1}, newItem(501, 12), loaded[0]}
 	if err := s.SaveChar(c); err != nil {
 		t.Fatal(err)
 	}
@@ -268,13 +277,26 @@ func TestSQLStore(t *testing.T) {
 		got.X != 30 || got.Y != 40 || got.Map != "iz_int" || got.Sex != 0 || got.HairColor != 2 {
 		t.Fatalf("loaded %+v", got)
 	}
-	if len(got.Items) != 2 || got.Items[0] != (Item{ID: 1201, Equip: eqpHandR}) || got.Items[1] != (Item{ID: 2301}) {
+	if len(got.Items) != 4 {
 		t.Fatalf("items %+v", got.Items)
 	}
-	var potions int
-	s.db.QueryRow("SELECT `amount` FROM `inventory` WHERE `char_id` = ? AND `nameid` = 501", c.ID).Scan(&potions)
-	if potions != 5 {
-		t.Fatalf("unknown item lost: amount %d", potions)
+	for i, want := range c.Items {
+		have := got.Items[i]
+		if have.ID != want.ID || have.Amount != want.Amount || have.Equip != want.Equip || have.Refine != want.Refine ||
+			have.Cards != want.Cards || have.Identify != 1 {
+			t.Fatalf("item %d: have %+v want %+v", i, have, want)
+		}
+	}
+	var jellopy int
+	s.db.QueryRow("SELECT `amount` FROM `inventory` WHERE `char_id` = ? AND `nameid` = 909", c.ID).Scan(&jellopy)
+	if jellopy != 5 {
+		t.Fatalf("unknown item lost: amount %d", jellopy)
+	}
+	var bound, optVal int
+	var unique uint64
+	s.db.QueryRow("SELECT `bound`, `unique_id`, `option_val0` FROM `inventory` WHERE `char_id` = ? AND `nameid` = 1207", c.ID).Scan(&bound, &unique, &optVal)
+	if bound != 1 || unique != 18446744073709551615 || optVal != -5 {
+		t.Fatalf("extra columns lost: bound %d unique %d option %d", bound, unique, optVal)
 	}
 	if err := s.DeleteChar(c.ID); err != nil {
 		t.Fatal(err)

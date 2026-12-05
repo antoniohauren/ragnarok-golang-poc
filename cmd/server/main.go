@@ -22,7 +22,28 @@ func main() {
 	mapPort := flag.Uint("map-port", 5121, "map server port sent to the client after char select")
 	dsn := flag.String("db", os.Getenv("RAGNAROK_DB"), "MySQL/MariaDB DSN with rathena's tables, e.g. user:pass@tcp(127.0.0.1:3306)/ragnarok; empty keeps everything in memory")
 	autosave := flag.Duration("autosave", 5*time.Minute, "how often online characters are saved to the database")
+	rathena := flag.String("rathena", os.Getenv("RATHENA_DIR"), "rathena folder to load the item database from (db/<mode>/item_db.yml and db/import); empty uses a few built-in items")
+	mode := flag.String("mode", "pre-re", "rathena database mode: pre-re or re")
 	flag.Parse()
+
+	if *rathena != "" {
+		start := time.Now()
+		db, err := LoadItemDB(*rathena, *mode)
+		if err != nil {
+			log.Fatalf("item database: %v", err)
+		}
+		itemDB, itemByName = db, indexItemNames(db)
+		usable := 0
+		for _, d := range db {
+			if d.Heal.On {
+				usable++
+			}
+		}
+		log.Printf("item database: %d items (%d usable with itemheal) from %s (%s) in %s",
+			len(db), usable, *rathena, *mode, time.Since(start).Round(time.Millisecond))
+	} else {
+		log.Printf("no -rathena given: only %d built-in items", len(itemDB))
+	}
 
 	login := NewLoginServer()
 	// shortcut: char server is in-process, so the list is static; add 0x2710 registration for separate processes.

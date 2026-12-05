@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -41,7 +40,7 @@ func playerChat(msg string) []byte {
 	return b
 }
 
-const commandHelp = "Commands: @item <id> [amount], @damage [n], @heal [n], @levelup [n]"
+const commandHelp = "Commands: @item <id or AegisName> [amount], @damage [n], @heal [n], @levelup [n]"
 
 // command runs a test command for sess's char.
 // shortcut: every player may use every command; add account GM levels before this faces real players.
@@ -61,24 +60,20 @@ func (s *MapServer) command(sess *mapSession, line string) error {
 	reply := ""
 	switch f[0] {
 	case "@item":
-		def, ok := itemDB[uint32(arg(1, 0))]
+		id := uint32(arg(1, 0))
+		if id == 0 && len(f) > 1 {
+			id = itemByName[strings.ToLower(f[1])]
+		}
+		def, ok := itemDB[id]
 		if !ok {
-			ids := make([]int, 0, len(itemDB))
-			for id := range itemDB {
-				ids = append(ids, int(id))
-			}
-			sort.Ints(ids)
-			reply = "Usage: @item <id> [amount]. Items:"
-			for _, id := range ids {
-				reply += fmt.Sprintf(" %d %s,", id, itemDB[uint32(id)].Name)
-			}
-			reply = strings.TrimSuffix(reply, ",")
+			reply = fmt.Sprintf("Usage: @item <id or AegisName> [amount], e.g. @item 501 10 or @item Red_Potion 10 (%d items known).", len(itemDB))
 			break
 		}
-		n := min(max(arg(2, 1), 1), maxInventory-len(c.Items))
-		for range n {
-			c.Items = append(c.Items, Item{ID: uint32(arg(1, 0))})
-			out = append(out, pickupAck(c, len(c.Items)-1)...)
+		var n int
+		out, n = addItem(c, id, min(max(arg(2, 1), 1), maxAmount))
+		if n == 0 {
+			reply = "Inventory full."
+			break
 		}
 		out = append(out, parChange(spWeight, weight(c))...)
 		reply = fmt.Sprintf("Got %d x %s.", n, def.Name)
