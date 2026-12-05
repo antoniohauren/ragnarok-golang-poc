@@ -431,6 +431,9 @@ func (s *MapServer) enter(c net.Conn, p []byte) (*Character, error) {
 				char.X, char.Y = x, y
 			}
 		}
+		// max HP/SP are derived, so recompute them like status_calc_pc on login (the job DB may have changed)
+		char.MaxHP, char.MaxSP = maxHPSP(char)
+		char.HP, char.SP = min(char.HP, char.MaxHP), min(char.SP, char.MaxSP)
 	}
 	s.Char.mu.Unlock()
 	if char == nil {

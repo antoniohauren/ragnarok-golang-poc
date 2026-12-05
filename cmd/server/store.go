@@ -246,7 +246,7 @@ func (s *SQLStore) saveItems(c *Character) error {
 		if it.ID == 0 { // empty slot
 			continue
 		}
-		args :=[]any{c.ID, it.ID, max(it.Amount, 1), it.Equip, it.Identify, it.Refine, it.Cards[0], it.Cards[1], it.Cards[2], it.Cards[3]}
+		args := []any{c.ID, it.ID, max(it.Amount, 1), it.Equip, it.Identify, it.Refine, it.Cards[0], it.Cards[1], it.Cards[2], it.Cards[3]}
 		query := insertBase
 		if extra := strings.Split(it.extra, ","); it.extra != "" && len(extra) == len(invExtraColumns) {
 			for _, v := range extra {

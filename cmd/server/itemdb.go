@@ -85,6 +85,7 @@ type itemDef struct {
 	Weight          int // tenths, like maxWeight
 	Slots           int
 	EquipLevel      int
+	WeaponType      byte     // w* for weapons (SubType)
 	Heal            itemHeal // what using it restores, from a Script of just "itemheal hp,sp;"
 }
 
@@ -148,10 +149,10 @@ func (d itemDef) clientType() byte {
 // itemDB is the item database. It starts with a few novice items (values from rathena db/pre-re/item_db_equip.yml)
 // so the server and tests work without rathena; LoadItemDB replaces it with the full rathena database.
 var itemDB = map[uint32]itemDef{
-	1201: {AegisName: "Knife", Name: "Knife", Type: itWeapon, Loc: eqpHandR, Atk: 17, Weight: 400, Slots: 3, EquipLevel: 1},
-	1207: {AegisName: "Main_Gauche", Name: "Main Gauche", Type: itWeapon, Loc: eqpHandR, Atk: 43, Weight: 600, Slots: 3, EquipLevel: 1},
-	1213: {AegisName: "Dagger", Name: "Dagger", Type: itWeapon, Loc: eqpHandR, Atk: 73, Weight: 600, Slots: 2, EquipLevel: 12},
-	1101: {AegisName: "Sword", Name: "Sword", Type: itWeapon, Loc: eqpHandR, Atk: 25, Weight: 500, Slots: 3, EquipLevel: 2},
+	1201: {AegisName: "Knife", Name: "Knife", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 17, Weight: 400, Slots: 3, EquipLevel: 1},
+	1207: {AegisName: "Main_Gauche", Name: "Main Gauche", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 43, Weight: 600, Slots: 3, EquipLevel: 1},
+	1213: {AegisName: "Dagger", Name: "Dagger", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 73, Weight: 600, Slots: 2, EquipLevel: 12},
+	1101: {AegisName: "Sword", Name: "Sword", Type: itWeapon, WeaponType: w1hSword, Loc: eqpHandR, Atk: 25, Weight: 500, Slots: 3, EquipLevel: 2},
 	2101: {AegisName: "Guard", Name: "Guard", Type: itArmor, Loc: eqpHandL, View: 1, Def: 3, Weight: 300},
 	2220: {AegisName: "Hat", Name: "Hat", Type: itArmor, Loc: eqpHeadTop, View: 16, Def: 2, Weight: 200},
 	2301: {AegisName: "Cotton_Shirt", Name: "Cotton Shirt", Type: itArmor, Loc: eqpArmor, Def: 1, Weight: 100},
@@ -261,17 +262,21 @@ func itemFromYAML(f map[string]any) (itemDef, error) {
 		d.Type = typ
 	}
 	if locs, ok := f["Locations"].(map[string]any); ok {
+		// the YAML key order is lost in a map, so clear first and set after: deterministic, and an
+		// override like "Right_Hand: false, Both_Hand: true" ends up two-handed
+		var set, clear uint32
 		for name, on := range locs {
 			bits, known := equipLocationNames[strings.ToLower(name)]
 			if !known {
 				return d, fmt.Errorf("unknown location %q", name)
 			}
 			if on == true {
-				d.Loc |= bits
+				set |= bits
 			} else {
-				d.Loc &^= bits
+				clear |= bits
 			}
 		}
+		d.Loc = d.Loc&^clear | set
 	}
 	view, _ := yamlInt(f["View"])
 	d.View = uint16(view)
@@ -280,6 +285,13 @@ func itemFromYAML(f map[string]any) (itemDef, error) {
 	d.Weight, _ = yamlInt(f["Weight"])
 	d.Slots, _ = yamlInt(f["Slots"])
 	d.EquipLevel, _ = yamlInt(f["EquipLevelMin"])
+	if sub, ok := f["SubType"].(string); ok && d.Type == itWeapon {
+		w, known := weaponTypeNames[strings.ToLower(sub)]
+		if !known {
+			return d, fmt.Errorf("unknown weapon SubType %q", sub)
+		}
+		d.WeaponType = w
+	}
 	if script, ok := f["Script"].(string); ok && (d.Type == itHealing || d.Type == itUsable) {
 		d.Heal = parseItemHeal(script)
 	}

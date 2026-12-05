@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-const maxBaseLevel = 99 // shortcut: no exp tables past level 1; raise with db/re/job_exp.yml.
-
 // chat handles CZ_REQUEST_CHAT: "@" lines run a command, anything else goes to the map.
 func (s *MapServer) chat(sess *mapSession, p []byte) error {
 	// the client sends "Name : message"; rebuild it with the server's name so nobody can speak as someone else
@@ -103,7 +101,7 @@ func (s *MapServer) command(sess *mapSession, line string) error {
 		out = append(parChange(spHP, int32(c.HP)), parChange(spSP, int32(c.SP))...)
 		reply = fmt.Sprintf("HP %d/%d, SP %d/%d.", c.HP, c.MaxHP, c.SP, c.MaxSP)
 	case "@levelup":
-		n := min(max(arg(1, 1), 1), maxBaseLevel-int(c.BaseLevel))
+		n := min(max(arg(1, 1), 1), job(c.Class).MaxBaseLevel-int(c.BaseLevel))
 		for range n {
 			c.BaseLevel++
 			c.StatusPoint += (c.BaseLevel + 14) / 5 // classic pc_gets_status_point
