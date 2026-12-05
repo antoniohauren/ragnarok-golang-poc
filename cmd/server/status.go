@@ -25,20 +25,82 @@ const (
 	spJobLevel    = 55
 )
 
+// status is a character's battle status, rathena's status_calc_pc and status_calc_misc with the
+// pre-renewal formulas.
+// shortcut: base stats, job bonuses and the ATK/DEF/weapon type of worn items only; no refine, cards,
+// item scripts, skills or status changes yet.
+type status struct {
+	stats, bonus           [6]int // base STR..LUK and the job level bonus on top
+	batk, watk             int    // status ATK and weapon ATK
+	matkMin, matkMax       int
+	def, def2, mdef, mdef2 int
+	hit, flee, flee2, cri  int // flee2 and cri in tenths, as rathena keeps them
+	amotion                int
+	weaponType             int
+}
+
+func (st status) total(i int) int { return st.stats[i] + st.bonus[i] }
+
+func calcStatus(c *Character) status {
+	var st status
+	st.stats = [6]int{int(c.Str), int(c.Agi), int(c.Vit), int(c.Int), int(c.Dex), int(c.Luk)}
+	st.bonus = job(c.Class).bonus(int(c.JobLevel))
+	str, agi, vit, int_, dex, luk := st.total(0), st.total(1), st.total(2), st.total(3), st.total(4), st.total(5)
+	lv := int(c.BaseLevel)
+
+	st.weaponType = wFist
+	for _, it := range c.Items {
+		if it.Equip == 0 {
+			continue
+		}
+		def := itemDB[it.ID]
+		st.def += def.Def
+		if it.Equip&eqpHandR != 0 && def.Type == itWeapon {
+			st.weaponType = int(def.WeaponType)
+			st.watk += def.Atk
+		}
+	}
+
+	// status_base_atk: ranged weapons swap STR and DEX
+	s, d := str, dex
+	switch st.weaponType {
+	case wBow, wMusical, wWhip, wRevolver, wRifle, wGatling, wShotgun, wGrenade:
+		s, d = dex, str
+	}
+	st.batk = s + (s/10)*(s/10) + d/5 + luk/5
+	st.matkMin = int_ + (int_/7)*(int_/7)
+	st.matkMax = int_ + (int_/5)*(int_/5)
+	st.hit = lv + dex
+	st.flee = lv + agi
+	st.def2 = vit
+	st.mdef2 = int_ + vit/2
+	st.cri = 10 + luk*10/3
+	st.flee2 = luk + 10
+
+	// status_base_amotion_pc: the job's delay for the weapon, less (4*AGI + DEX)/1000 of it
+	a := job(c.Class).BaseASPD[st.weaponType]
+	a -= a * (4*agi + dex) / 1000
+	st.amotion = min(max(a, minAmotion), amotionZeroASPD)
+	return st
+}
+
+// minAmotion is the fastest attack delay: battle_config max_aspd 190 -> (2000 - 190*10).
+const minAmotion = amotionZeroASPD - 190*10
+
 // statusPackets builds what rathena sends on map load so the status window is filled:
 // ZC_STATUS (0xbd) then ZC_PAR_CHANGE/LONGPAR/LONGLONGPAR/COUPLESTATUS updates.
-// shortcut: renewal formulas with flat equipment ATK/DEF (no STR/DEX weapon scaling, cards or buffs), and exp tables only for level 1; port rathena status.cpp when items exist.
 func statusPackets(c *Character) []byte {
 	le := binary.LittleEndian
-	stats := [6]int{int(c.Str), int(c.Agi), int(c.Vit), int(c.Int), int(c.Dex), int(c.Luk)}
+	st := calcStatus(c)
 
 	out := zcStatus(c)
 	par := func(id uint16, v int32) { out = append(out, parChange(id, v)...) }
-	for i, v := range stats {
+	for i, v := range st.stats {
 		b := make([]byte, 14) // ZC_COUPLESTATUS: base + bonus
 		le.PutUint16(b, 0x0141)
 		le.PutUint32(b[2:], uint32(spStr+i))
 		le.PutUint32(b[6:], uint32(v))
+		le.PutUint32(b[10:], uint32(st.bonus[i]))
 		out = append(out, b...)
 		par(uint16(spUStr+i), int32(statCost(v)))
 	}
@@ -47,7 +109,7 @@ func statusPackets(c *Character) []byte {
 	par(spSP, int32(c.SP))
 	par(spMaxSP, int32(c.MaxSP))
 	par(spSpeed, walkSpeed)
-	par(spASPD, amotion)
+	par(spASPD, int32(st.amotion))
 	par(spBaseLevel, int32(c.BaseLevel))
 	par(spJobLevel, int32(c.JobLevel))
 	par(spStatusPoint, int32(c.StatusPoint))
@@ -61,10 +123,13 @@ func statusPackets(c *Character) []byte {
 	le.PutUint32(zeny[4:], uint32(c.Zeny))
 	out = append(out, zeny...)
 
+	j := job(c.Class)
 	for _, e := range []struct {
 		id uint16
 		v  int64
-	}{{spBaseExp, 0}, {spJobExp, 0}, {spNextBaseExp, 548}, {spNextJobExp, 10}} { // db/re/job_exp.yml level 1
+	}{{spBaseExp, 0}, {spJobExp, 0}, // shortcut: no exp gain yet, so exp is not stored
+		{spNextBaseExp, nextExp(j.BaseExp, int(c.BaseLevel), j.MaxBaseLevel)},
+		{spNextJobExp, nextExp(j.JobExp, int(c.JobLevel), j.MaxJobLevel)}} {
 		b := make([]byte, 12) // ZC_LONGLONGPAR_CHANGE
 		le.PutUint16(b, 0x0acb)
 		le.PutUint16(b[2:], e.id)
@@ -74,9 +139,8 @@ func statusPackets(c *Character) []byte {
 	return out
 }
 
-const amotion = 500 // client shows (2000-amotion)/10 = 150 ASPD, novice bare hand
-
-func maxWeight(c *Character) int32 { return int32(20000 + 300*int(c.Str)) } // tenths: novice base 2000 + 30 per STR
+// maxWeight is the job's base weight plus 30 per STR, in tenths (status_calc_pc).
+func maxWeight(c *Character) int32 { return int32(job(c.Class).MaxWeight + 300*int(c.Str)) }
 
 // parChange is ZC_PAR_CHANGE (0xb0).
 func parChange(id uint16, v int32) []byte {
@@ -87,43 +151,48 @@ func parChange(id uint16, v int32) []byte {
 	return b
 }
 
-// zcStatus is ZC_STATUS (0xbd): stats, their raise costs, status points and every derived value.
+// zcStatus is ZC_STATUS (0xbd): stats, their raise costs, status points and the derived values in the
+// pre-renewal "left + right" split of clif_initialstatus (pc_leftside_* / pc_rightside_*).
 func zcStatus(c *Character) []byte {
 	le := binary.LittleEndian
-	stats := [6]int{int(c.Str), int(c.Agi), int(c.Vit), int(c.Int), int(c.Dex), int(c.Luk)}
-	str, agi, vit, int_, dex, luk := stats[0], stats[1], stats[2], stats[3], stats[4], stats[5]
-	blv := int(c.BaseLevel)
-	eatk, edef := equipBonus(c)
+	st := calcStatus(c)
 
-	st := make([]byte, 44) // ZC_STATUS
-	le.PutUint16(st, 0x00bd)
-	le.PutUint16(st[2:], c.StatusPoint)
-	for i, v := range stats {
-		st[4+2*i], st[5+2*i] = byte(v), byte(statCost(v))
+	b := make([]byte, 44) // ZC_STATUS
+	le.PutUint16(b, 0x00bd)
+	le.PutUint16(b[2:], c.StatusPoint)
+	for i, v := range st.stats {
+		cost := statCost(v)
+		if v >= maxStat {
+			cost = 0 // official servers show 0 once the cap is reached
+		}
+		b[4+2*i], b[5+2*i] = byte(v), byte(cost)
 	}
 	for i, v := range []int{
-		str + dex/5 + luk/3 + blv/4, eatk, // atk (status), atk (equip)
-		int_ + int_/2 + dex/5 + luk/3 + blv/4, int_ + int_/2 + dex/5 + luk/3 + blv/4, // matk max, min
-		edef, vit/2 + agi/5 + blv/2, // def (equip), def (status)
-		0, int_ + blv/4 + dex/5 + vit/5, // mdef (equip), mdef (status)
-		175 + blv + dex + luk/3, 100 + blv + agi + luk/5, 1 + luk/10, // hit, flee, perfect dodge
-		1 + luk*3/10, amotion, 0, // crit, aspd, aspd bonus
+		st.batk + st.watk, 0, // atk: status + weapon, refine bonus
+		st.matkMax, st.matkMin,
+		st.def, st.def2, // def: equipment, VIT
+		st.mdef, st.mdef2 - st.total(2)/2, // mdef: equipment, INT
+		st.hit, st.flee, st.flee2 / 10, st.cri / 10,
+		st.amotion, 0,
 	} {
-		le.PutUint16(st[16+2*i:], uint16(int16(v)))
+		le.PutUint16(b[16+2*i:], uint16(int16(v)))
 	}
-	return st
+	return b
 }
 
-// statCost is the status points to raise a stat by one (renewal, stat < 100).
-func statCost(v int) int { return (v-1)/10 + 2 }
+// statCost is PC_STATUS_POINT_COST for pre-renewal: points to raise a stat from v to v+1.
+func statCost(v int) int { return 1 + (v+9)/10 }
 
-const maxStat = 99 // shortcut: novice cap; rathena max_parameter varies by job class.
+const maxStat = 99 // battle_config max_parameter for normal classes
 
-// maxHPSP is renewal status_calc_maxhp/maxsp without gear or skills: job base * (100 + VIT or INT) / 100.
-// shortcut: novice base only (35+5*lv HP, 10+lv SP, old job_db1 formula); load db/re/job_basepoints.yml when other jobs exist.
+// maxHPSP is status_calc_maxhp_pc/maxsp_pc without gear or skills: the job's base HP/SP for the level
+// times (1 + VIT or INT/100), VIT and INT counting the job bonus.
 func maxHPSP(c *Character) (hp, sp int64) {
-	lv := int64(c.BaseLevel)
-	return (35 + 5*lv) * (100 + int64(c.Vit)) / 100, (10 + lv) * (100 + int64(c.Int)) / 100
+	j, st := job(c.Class), calcStatus(c)
+	lv := int(c.BaseLevel)
+	hp = int64(float64(j.baseHP(lv)) * (1 + float64(st.total(2))*0.01))
+	sp = int64(float64(j.baseSP(lv)) * (1 + float64(st.total(3))*0.01))
+	return max(hp, 1), max(sp, 1)
 }
 
 // statusUp raises one stat like rathena pc_statusup and answers ZC_STATUS_CHANGE_ACK (0xbc).

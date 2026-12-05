@@ -330,7 +330,8 @@ func TestItemsAndCommands(t *testing.T) {
 	if b := read(t, cli, 11); le.Uint16(b) != 0x999 || b[10] != 0 || le.Uint32(b[4:]) != eqpHandR || le.Uint16(b[8:]) != 0 {
 		t.Fatalf("equip ack % x", b)
 	}
-	if st := read(t, cli, 44); le.Uint16(st[16:]) != baseAtk || le.Uint16(st[18:]) != 73 {
+	if st := read(t, cli, 44); le.Uint16(st[16:]) != baseAtk+73 || le.Uint16(st[18:]) != 0 { // pre-re: weapon ATK joins the left side
+
 		t.Fatalf("dagger atk: status %d equip %d", le.Uint16(st[16:]), le.Uint16(st[18:]))
 	}
 	if b := read(t, cli, 15); le.Uint16(b) != 0x1d7 || b[6] != 2 || le.Uint32(b[7:]) != 1213 {

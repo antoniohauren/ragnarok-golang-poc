@@ -116,11 +116,11 @@ Body:
 
 func TestParseItemHeal(t *testing.T) {
 	for script, want := range map[string]itemHeal{
-		"itemheal rand(45,65),0;\n":         {On: true, HPMin: 45, HPMax: 65},
-		"itemheal 0,rand(40,60);":           {On: true, SPMin: 40, SPMax: 60},
-		"itemheal 19,0;":                    {On: true, HPMin: 19, HPMax: 19},
-		"itemheal rand(70,100),rand(20,40);": {On: true, HPMin: 70, HPMax: 100, SPMin: 20, SPMax: 40},
-		"percentheal 25,0;":                 {},
+		"itemheal rand(45,65),0;\n":                           {On: true, HPMin: 45, HPMax: 65},
+		"itemheal 0,rand(40,60);":                             {On: true, SPMin: 40, SPMax: 60},
+		"itemheal 19,0;":                                      {On: true, HPMin: 19, HPMax: 19},
+		"itemheal rand(70,100),rand(20,40);":                  {On: true, HPMin: 70, HPMax: 100, SPMin: 20, SPMax: 40},
+		"percentheal 25,0;":                                   {},
 		"itemheal rand(45,65),0;\nsc_start SC_POISON,1000,0;": {},
 	} {
 		if got := parseItemHeal(script); got != want {

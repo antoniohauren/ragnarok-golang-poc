@@ -26,17 +26,6 @@ func newItem(id uint32, amount int) Item {
 	return Item{ID: id, Amount: amount, Identify: 1}
 }
 
-// equipBonus sums ATK and DEF of worn items.
-func equipBonus(c *Character) (atk, def int) {
-	for _, it := range c.Items {
-		if it.Equip != 0 {
-			atk += itemDB[it.ID].Atk
-			def += itemDB[it.ID].Def
-		}
-	}
-	return
-}
-
 func weight(c *Character) int32 {
 	w := 0
 	for _, it := range c.Items {

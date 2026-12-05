@@ -54,8 +54,14 @@ func main() {
 			n += len(list)
 		}
 		log.Printf("maps: %d maps and %d warps in %s", len(maps), n, time.Since(start).Round(time.Millisecond))
+
+		start = time.Now()
+		if jobDB, err = LoadJobDB(*rathena, *mode); err != nil {
+			log.Fatalf("job database: %v", err)
+		}
+		log.Printf("job database: %d classes in %s", len(jobDB), time.Since(start).Round(time.Millisecond))
 	} else {
-		log.Printf("no -rathena given: only %d built-in items, no map cells or warps", len(itemDB))
+		log.Printf("no -rathena given: only %d built-in items and the Novice, no map cells or warps", len(itemDB))
 	}
 
 	login := NewLoginServer()
