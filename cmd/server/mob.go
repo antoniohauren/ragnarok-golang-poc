@@ -18,6 +18,7 @@ type mob struct {
 	dead      bool
 	respawnAt time.Time
 	dmgLog    []dmgEntry // who hurt it since it spawned, for exp and loot
+	mobCombat
 }
 
 func (mb *mob) def() *mobDef { return mobDB[mb.Spawn.MobID] }
@@ -173,9 +174,8 @@ func (s *MapServer) UnitLoop(interval time.Duration) {
 	}
 }
 
-// mobAI runs the monsters players can see: idle ones walk somewhere random now and then, and whoever sees
-// them gets the move. Monsters out of every player's sight stay put. Caller holds s.mu.
-// shortcut: only random walking; no targets, chasing, attacks or skills yet (mob_ai_sub_hard).
+// mobAI runs the monsters players can see (mobThink): they fight, chase or walk around, and whoever sees them
+// gets their moves. Monsters out of every player's sight stay put. Caller holds s.mu.
 func (s *MapServer) mobAI(now time.Time) {
 	viewers := map[uint32][]*mapSession{}
 	maps := map[string]bool{}
@@ -191,13 +191,10 @@ func (s *MapServer) mobAI(now time.Time) {
 	for name := range maps {
 		m := lookupMap(name)
 		for _, mb := range s.mobs[name] {
-			if len(viewers[mb.ID]) == 0 || !mb.randomWalk(m, now) {
+			if mb.dead || len(viewers[mb.ID]) == 0 {
 				continue
 			}
-			move := s.moveUnit(mb.ID, &mb.walker)
-			for _, v := range viewers[mb.ID] {
-				v.conn.Write(move)
-			}
+			s.mobThink(mb, name, m, now, viewers[mb.ID])
 		}
 	}
 }

@@ -109,7 +109,7 @@ func (sess *mapSession) stopAttack() {
 func (s *MapServer) attack(sess *mapSession, seq int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sess.attackSeq != seq || sess.warping {
+	if sess.attackSeq != seq || sess.warping || sess.dead {
 		return
 	}
 	mb := s.mobAt(sess.char.Map, sess.attackTarget)
@@ -141,7 +141,7 @@ func (s *MapServer) attack(sess *mapSession, seq int) {
 		sess.conn.Write(fix)
 		s.broadcastLocked(sess, fix)
 	}
-	if mb.walking() { // a hit monster stops too; with no fighting back yet, it just pauses
+	if mb.walking() { // a hit monster stops (unit_set_walkdelay with its damage motion)
 		mb.standAt(mx, my)
 		s.toViewers(mb, fixPos(mb.ID, mx, my))
 	}
@@ -179,6 +179,7 @@ func (s *MapServer) damageMob(src *mapSession, mb *mob, dmg int) {
 	mb.HP -= dmg
 	mb.logDamage(src.char.ID, dmg+min(mb.HP, 0)) // overkill does not count
 	if mb.HP > 0 {
+		mb.attackedBy = src // mob_set_attacked_id: it turns on src on its next think
 		s.toViewers(mb, hpInfo(mb))
 		return
 	}
@@ -205,7 +206,7 @@ func (s *MapServer) respawn(mapName string, now time.Time) {
 	m := lookupMap(mapName)
 	for _, mb := range s.mobs[mapName] {
 		if mb.dead && !now.Before(mb.respawnAt) {
-			mb.dead, mb.HP, mb.nextWalk = false, mb.def().HP, time.Time{}
+			mb.dead, mb.HP, mb.nextWalk, mb.mobCombat = false, mb.def().HP, time.Time{}, mobCombat{}
 			mb.standAt(spawnCell(m, mb.Spawn))
 		}
 	}

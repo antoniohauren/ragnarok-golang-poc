@@ -71,7 +71,8 @@ type Character struct {
 	Sex                  byte // 0 female, 1 male
 	Map                  string
 	X, Y                 int
-	DeleteDate           int64 // unix time, 0 = not queued
+	Save                 startPoint // where the char returns after dying (save_map, save_x, save_y)
+	DeleteDate           int64      // unix time, 0 = not queued
 	Items                []Item
 }
 
@@ -379,7 +380,7 @@ func (s *CharServer) makeChar(sess *charSession, p []byte) error {
 		AccountID: sess.auth.AccountID, Slot: slot, Name: name, Class: uint16(job),
 		BaseLevel: 1, JobLevel: 1, Str: 1, Agi: 1, Vit: 1, Int: 1, Dex: 1, Luk: 1,
 		StatusPoint: startStatPoints, Hair: hair, HairColor: hairColor, Sex: sex,
-		Map: start.Map, X: start.X, Y: start.Y,
+		Map: start.Map, X: start.X, Y: start.Y, Save: start,
 	}
 	c.MaxHP, c.MaxSP = maxHPSP(c)
 	c.HP, c.SP = c.MaxHP, c.MaxSP
