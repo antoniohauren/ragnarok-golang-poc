@@ -177,10 +177,10 @@ func indexItemNames(db map[uint32]itemDef) map[string]uint32 {
 // mode is "pre-re" or "re".
 func LoadItemDB(root, mode string) (map[uint32]itemDef, error) {
 	raw := map[uint32]map[string]any{}
-	if err := loadItemFile(root, filepath.Join("db", mode, "item_db.yml"), raw, true); err != nil {
+	if err := loadByID(root, filepath.Join("db", mode, "item_db.yml"), raw, true); err != nil {
 		return nil, err
 	}
-	if err := loadItemFile(root, filepath.Join("db", "import", "item_db.yml"), raw, false); err != nil {
+	if err := loadByID(root, filepath.Join("db", "import", "item_db.yml"), raw, false); err != nil {
 		return nil, err
 	}
 	db := make(map[uint32]itemDef, len(raw))
@@ -194,7 +194,7 @@ func LoadItemDB(root, mode string) (map[uint32]itemDef, error) {
 	return db, nil
 }
 
-type itemDBFile struct {
+type idDBFile struct {
 	Body   []map[string]any `yaml:"Body"`
 	Footer struct {
 		Imports []struct {
@@ -203,7 +203,9 @@ type itemDBFile struct {
 	} `yaml:"Footer"`
 }
 
-func loadItemFile(root, rel string, raw map[uint32]map[string]any, required bool) error {
+// loadByID reads a rathena YAML database keyed by Id (item_db, mob_db) and its Footer imports into raw,
+// later entries overriding the fields they name.
+func loadByID(root, rel string, raw map[uint32]map[string]any, required bool) error {
 	data, err := os.ReadFile(filepath.Join(root, rel))
 	if os.IsNotExist(err) && !required {
 		return nil
@@ -211,7 +213,7 @@ func loadItemFile(root, rel string, raw map[uint32]map[string]any, required bool
 	if err != nil {
 		return err
 	}
-	var f itemDBFile
+	var f idDBFile
 	if err := yaml.Unmarshal(data, &f); err != nil {
 		return fmt.Errorf("%s: %w", rel, err)
 	}
@@ -229,7 +231,7 @@ func loadItemFile(root, rel string, raw map[uint32]map[string]any, required bool
 		}
 	}
 	for _, imp := range f.Footer.Imports {
-		if err := loadItemFile(root, filepath.FromSlash(imp.Path), raw, false); err != nil {
+		if err := loadByID(root, filepath.FromSlash(imp.Path), raw, false); err != nil {
 			return err
 		}
 	}
