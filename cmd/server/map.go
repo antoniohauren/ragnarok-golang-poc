@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -30,10 +31,13 @@ var mapPacketLen = map[uint16]int{
 type MapServer struct {
 	Char  *CharServer
 	start time.Time
+
+	mu       sync.Mutex               // guards sessions and every session's walk fields
+	sessions map[*mapSession]struct{} // sessions whose client finished loading the map
 }
 
 func NewMapServer(char *CharServer) *MapServer {
-	return &MapServer{Char: char, start: time.Now()}
+	return &MapServer{Char: char, start: time.Now(), sessions: map[*mapSession]struct{}{}}
 }
 
 func (s *MapServer) Serve(l net.Listener) error {
@@ -53,6 +57,7 @@ func (s *MapServer) handle(c net.Conn) {
 	defer c.Close()
 	r := bufio.NewReader(c)
 	sess := &mapSession{conn: c}
+	defer s.leave(sess)
 	for {
 		pkt, err := readPacket(r, mapPacketLen)
 		if err != nil {
@@ -124,8 +129,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		out := statusPackets(sess.char)
 		s.Char.mu.Unlock()
 		// ZC_NOTIFY_ACTORINIT: 2019+ clients keep the UI (hotkeys like alt+a) locked until this arrives.
-		_, err := sess.conn.Write(append(out, 0x1b, 0x0b))
-		return err
+		out = append(out, 0x1b, 0x0b)
+		return s.join(sess, out)
 	case 0x0360: // ZC_NOTIFY_TIME
 		out := make([]byte, 6)
 		le.PutUint16(out, 0x007f)
@@ -146,8 +151,11 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	x := int(p[2])<<2 | int(p[3]>>6)
 	y := int(p[3]&0x3f)<<4 | int(p[4]>>4)
+	s.mu.Lock()
 	sess.fromX, sess.fromY = sess.pos()
 	sess.toX, sess.toY, sess.walkStart = x, y, time.Now()
+	move := s.movePacket(sess)
+	s.mu.Unlock()
 	s.Char.mu.Lock()
 	sess.char.X, sess.char.Y = x, y // shortcut: saved as destination, so relogging mid-walk spawns at the target.
 	s.Char.mu.Unlock()
@@ -157,7 +165,100 @@ func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	binary.LittleEndian.PutUint32(out[2:], s.tick())
 	copy(out[6:], encodeMove(sess.fromX, sess.fromY, x, y))
 	_, err := sess.conn.Write(out)
+	s.broadcast(sess, move)
 	return err
+}
+
+// join registers a loaded session: it gets out plus every player already on its map, and they get it.
+func (s *MapServer) join(sess *mapSession, out []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for o := range s.sessions {
+		if o.char.Map == sess.char.Map {
+			out = append(out, s.idleUnit(o)...)
+			if x, y := o.pos(); x != o.toX || y != o.toY {
+				out = append(out, s.movePacket(o)...)
+			}
+		}
+	}
+	s.sessions[sess] = struct{}{}
+	s.broadcastLocked(sess, s.idleUnit(sess))
+	_, err := sess.conn.Write(out)
+	return err
+}
+
+// leave unregisters sess and tells the others it logged out (ZC_NOTIFY_VANISH, type 2).
+func (s *MapServer) leave(sess *mapSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sess]; !ok {
+		return
+	}
+	delete(s.sessions, sess)
+	out := make([]byte, 7)
+	binary.LittleEndian.PutUint16(out, 0x0080)
+	binary.LittleEndian.PutUint32(out[2:], sess.char.AccountID)
+	out[6] = 2
+	s.broadcastLocked(sess, out)
+}
+
+func (s *MapServer) broadcast(sess *mapSession, b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.broadcastLocked(sess, b)
+}
+
+// broadcastLocked sends b to every other loaded session on sess's map. Caller holds s.mu.
+// shortcut: whole map, no view range, and a slow client stalls everyone; add range checks and per-session send queues when maps get busy.
+func (s *MapServer) broadcastLocked(sess *mapSession, b []byte) {
+	for o := range s.sessions {
+		if o != sess && o.char.Map == sess.char.Map {
+			o.conn.Write(b) // a dead peer's own read loop will clean it up
+		}
+	}
+}
+
+// movePacket is ZC_NOTIFY_MOVE for sess's current walk. Caller holds s.mu.
+func (s *MapServer) movePacket(sess *mapSession) []byte {
+	out := make([]byte, 16)
+	binary.LittleEndian.PutUint32(out[2:], sess.char.AccountID)
+	binary.LittleEndian.PutUint16(out, 0x0086)
+	copy(out[6:], encodeMove(sess.fromX, sess.fromY, sess.toX, sess.toY))
+	binary.LittleEndian.PutUint32(out[12:], uint32(sess.walkStart.Sub(s.start).Milliseconds()))
+	return out
+}
+
+// idleUnit is ZC_NOTIFY_STANDENTRY (0x09ff, packet_idle_unit in rathena packets_struct.hpp) for sess standing at pos(). Caller holds s.mu.
+func (s *MapServer) idleUnit(sess *mapSession) []byte {
+	le := binary.LittleEndian
+	x, y := sess.pos()
+	s.Char.mu.Lock()
+	defer s.Char.mu.Unlock()
+	c := sess.char
+	b := make([]byte, 108)
+	le.PutUint16(b, 0x09ff)
+	le.PutUint16(b[2:], 108)
+	b[4] = 0 // objecttype: PC
+	le.PutUint32(b[5:], c.AccountID)
+	le.PutUint32(b[9:], c.ID)
+	le.PutUint16(b[13:], walkSpeed)
+	// 15 bodyState, 17 healthState, 19 effectState: 0
+	le.PutUint16(b[23:], c.Class)
+	le.PutUint16(b[25:], c.Hair)
+	// 27 weapon, 31 shield, 35..39 accessories: 0
+	le.PutUint16(b[41:], c.HairColor)
+	// 43 bodypalette, 45 headDir, 47 robe, 49 guild, 53 emblem, 55 honor, 57 virtue, 61 pk: 0
+	b[62] = c.Sex
+	copy(b[63:66], encodePosDir(x, y, 4))
+	b[66], b[67] = 5, 5
+	// 68 state: 0
+	le.PutUint16(b[69:], c.BaseLevel)
+	// 71 font: 0
+	le.PutUint32(b[73:], uint32(c.MaxHP))
+	le.PutUint32(b[77:], uint32(c.HP))
+	// 81 isBoss, 82 body: 0
+	copy(b[84:107], c.Name) // NAME_LENGTH 24, keep a NUL
+	return b
 }
 
 // encodeMove packs src/dst like rathena WBUFPOS2, with sub-cell offsets 8,8 (cell center).

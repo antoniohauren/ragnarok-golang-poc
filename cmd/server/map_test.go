@@ -155,3 +155,55 @@ func TestStatusUp(t *testing.T) {
 		t.Fatalf("str %d points %d", c.Str, c.StatusPoint)
 	}
 }
+
+func TestPlayersSeeEachOther(t *testing.T) {
+	s := NewMapServer(NewCharServer(NewLoginServer()))
+	join := func(aid uint32, name string) (*mapSession, net.Conn) {
+		srv, cli := net.Pipe()
+		t.Cleanup(func() { cli.Close() })
+		ch := &Character{ID: aid + 100, AccountID: aid, Name: name, Map: "new_1-1", X: 50, Y: 60}
+		sess := &mapSession{conn: srv, char: ch, fromX: 50, fromY: 60, toX: 50, toY: 60}
+		go s.join(sess, []byte{0x1b, 0x0b}) // net.Pipe blocks on an empty Write
+		return sess, cli
+	}
+	readCmd := func(c net.Conn, n int, cmd uint16) []byte {
+		t.Helper()
+		c.SetReadDeadline(time.Now().Add(time.Second))
+		b := read(t, c, n)
+		if le.Uint16(b) != cmd {
+			t.Fatalf("got % x want cmd %#x", b[:2], cmd)
+		}
+		return b
+	}
+
+	a, ca := join(1, "Alpha")
+	readCmd(ca, 2, 0xb1b)
+	for { // wait until a is registered, so b's join finds it
+		s.mu.Lock()
+		_, ok := s.sessions[a]
+		s.mu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	b, cb := join(2, "Beta")
+	if p := readCmd(ca, 108, 0x9ff); le.Uint32(p[5:]) != 2 || cstr(p[84:]) != "Beta" {
+		t.Fatalf("a sees % x", p)
+	}
+	readCmd(cb, 2, 0xb1b)
+	if p := readCmd(cb, 108, 0x9ff); le.Uint32(p[5:]) != 1 || cstr(p[84:]) != "Alpha" || string(p[63:66]) != string(encodePosDir(50, 60, 4)) {
+		t.Fatalf("b sees % x", p)
+	}
+
+	go s.walk(b, append([]byte{0x5f, 0x03}, encodePosDir(55, 60, 0)...))
+	readCmd(cb, 12, 0x87)
+	if p := readCmd(ca, 16, 0x86); le.Uint32(p[2:]) != 2 || string(p[6:12]) != string(encodeMove(50, 60, 55, 60)) {
+		t.Fatalf("a sees move % x", p)
+	}
+
+	go s.leave(b)
+	if p := readCmd(ca, 7, 0x80); le.Uint32(p[2:]) != 2 || p[6] != 2 {
+		t.Fatalf("vanish % x", p)
+	}
+}
