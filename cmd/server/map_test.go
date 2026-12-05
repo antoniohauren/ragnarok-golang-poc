@@ -41,8 +41,31 @@ func TestMapEnter(t *testing.T) {
 		t.Fatalf("pos % x want % x", b[6:9], got)
 	}
 	m.Write([]byte{0x7d, 0x00, 0x60, 0x03, 1, 2, 3, 4}) // loaded + ping
+	st := read(t, m, 328)
+	if le.Uint16(st) != 0xbd || le.Uint16(st[44:]) != 0x141 {
+		t.Fatalf("status: % x", st[:6])
+	}
+	cs.mu.Lock()
+	want := string(statusPackets(cs.chars[cid]))
+	cs.mu.Unlock()
+	if string(st) != want {
+		t.Fatalf("status packets differ")
+	}
+	if b := read(t, m, 2); le.Uint16(b) != 0xb1b {
+		t.Fatalf("actorinit: % x", b)
+	}
+
 	if b := read(t, m, 6); le.Uint16(b) != 0x7f {
 		t.Fatalf("time: % x", b)
+	}
+	m.Write([]byte{0xbb, 0x00, spStr, 0x00, 1})
+	if b := read(t, m, 6); le.Uint16(b) != 0xbc || b[4] != 1 || b[5] != 2 {
+		t.Fatalf("status up: % x", b)
+	}
+	read(t, m, 328)
+	m.Write([]byte{0xbb, 0x00, spZeny, 0x00, 1})
+	if b := read(t, m, 6); le.Uint16(b) != 0xbc || b[4] != 0 {
+		t.Fatalf("bad status up: % x", b)
 	}
 
 	walk := []byte{0x5f, 0x03, 0, 0, 0}
@@ -82,5 +105,50 @@ func TestWalkPos(t *testing.T) {
 	s.walkStart = time.Now().Add(-time.Minute)
 	if x, y := s.pos(); x != 20 || y != 15 {
 		t.Fatalf("done %d,%d", x, y)
+	}
+}
+
+func TestStatusPackets(t *testing.T) {
+	c := &Character{Str: 1, Agi: 1, Vit: 1, Int: 1, Dex: 1, Luk: 1, BaseLevel: 1, JobLevel: 1,
+		HP: 40, MaxHP: 40, SP: 11, MaxSP: 11, StatusPoint: 48}
+	b := statusPackets(c)
+	if len(b) != 328 || le.Uint16(b[2:]) != 48 || b[4] != 1 || b[5] != 2 {
+		t.Fatalf("zc_status: % x", b[:16])
+	}
+	// walk every packet by its known length and pick out HP / MaxWeight
+	lens := map[uint16]int{0xbd: 44, 0x141: 14, 0xb0: 8, 0xb1: 8, 0xacb: 12}
+	got := map[uint16]int32{}
+	for i := 0; i < len(b); {
+		cmd := le.Uint16(b[i:])
+		n, ok := lens[cmd]
+		if !ok {
+			t.Fatalf("unexpected 0x%04x at %d", cmd, i)
+		}
+		if cmd == 0xb0 {
+			got[le.Uint16(b[i+2:])] = int32(le.Uint32(b[i+4:]))
+		}
+		i += n
+	}
+	if got[spHP] != 40 || got[spMaxSP] != 11 || got[spMaxWeight] != 20300 || got[spSpeed] != walkSpeed {
+		t.Fatalf("par values %v", got)
+	}
+	if statCost(10) != 2 || statCost(11) != 3 || statCost(99) != 11 {
+		t.Fatal("statCost")
+	}
+}
+
+func TestStatusUp(t *testing.T) {
+	cs := NewCharServer(nil)
+	c := &Character{Str: 9, StatusPoint: 5}
+	srv, cli := net.Pipe()
+	defer cli.Close()
+	sess := &mapSession{conn: srv, char: c}
+	go NewMapServer(cs).statusUp(sess, spStr, 10) // costs 2,2,3 -> only 2 raises fit in 5 points
+	if b := read(t, cli, 6); b[4] != 1 || b[5] != 11 {
+		t.Fatalf("ack % x", b)
+	}
+	read(t, cli, 328)
+	if c.Str != 11 || c.StatusPoint != 1 {
+		t.Fatalf("str %d points %d", c.Str, c.StatusPoint)
 	}
 }

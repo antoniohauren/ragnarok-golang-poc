@@ -24,6 +24,7 @@ var mapPacketLen = map[uint16]int{
 	0x0447: 2,  // CZ_BLOCKING_PLAY_CANCEL
 	0x018a: 4,  // CZ_REQ_DISCONNECT
 	0x00b2: 3,  // CZ_RESTART
+	0x00bb: 5,  // CZ_STATUS_CHANGE
 }
 
 type MapServer struct {
@@ -119,6 +120,12 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 	switch cmd {
 	case 0x007d:
 		log.Printf("map: %q loaded %s", sess.char.Name, sess.char.Map)
+		s.Char.mu.Lock()
+		out := statusPackets(sess.char)
+		s.Char.mu.Unlock()
+		// ZC_NOTIFY_ACTORINIT: 2019+ clients keep the UI (hotkeys like alt+a) locked until this arrives.
+		_, err := sess.conn.Write(append(out, 0x1b, 0x0b))
+		return err
 	case 0x0360: // ZC_NOTIFY_TIME
 		out := make([]byte, 6)
 		le.PutUint16(out, 0x007f)
@@ -127,6 +134,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return err
 	case 0x035f:
 		return s.walk(sess, p)
+	case 0x00bb:
+		return s.statusUp(sess, le.Uint16(p[2:]), int(p[4]))
 	case 0x018a:
 		return errors.New("client quit")
 	}
