@@ -60,6 +60,22 @@ func main() {
 			log.Fatalf("job database: %v", err)
 		}
 		log.Printf("job database: %d classes in %s", len(jobDB), time.Since(start).Round(time.Millisecond))
+
+		start = time.Now()
+		if mobDB, err = LoadMobDB(*rathena, *mode); err != nil {
+			log.Fatalf("mob database: %v", err)
+		}
+		if mobSpawns, err = LoadMobSpawns(*rathena, *mode, mobDB); err != nil {
+			log.Fatalf("monster spawns: %v", err)
+		}
+		n = 0
+		for _, list := range mobSpawns {
+			for _, sp := range list {
+				n += sp.Num
+			}
+		}
+		log.Printf("monsters: %d in the database, %d spawned on %d maps in %s", len(mobDB), n, len(mobSpawns),
+			time.Since(start).Round(time.Millisecond))
 	} else {
 		log.Printf("no -rathena given: only %d built-in items and the Novice, no map cells or warps", len(itemDB))
 	}
@@ -82,6 +98,7 @@ func main() {
 		log.Printf("no -db given: accounts and characters live in memory (test/test, test2/test2)")
 	}
 	mapServer := NewMapServer(char)
+	go mapServer.ViewLoop(100 * time.Millisecond)
 	if *dsn != "" {
 		go mapServer.Autosave(*autosave)
 		stop := make(chan os.Signal, 1)

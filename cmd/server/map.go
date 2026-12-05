@@ -38,12 +38,15 @@ type MapServer struct {
 	Char  *CharServer
 	start time.Time
 
-	mu       sync.Mutex               // guards sessions and every session's walk fields
-	sessions map[*mapSession]struct{} // sessions whose client finished loading the map
+	mu        sync.Mutex               // guards sessions, every session's walk and view fields, and the monsters
+	sessions  map[*mapSession]struct{} // sessions whose client finished loading the map
+	mobs      map[string][]*mob        // monsters by map, for maps that had a player
+	nextObjID uint32
 }
 
 func NewMapServer(char *CharServer) *MapServer {
-	return &MapServer{Char: char, start: time.Now(), sessions: map[*mapSession]struct{}{}}
+	return &MapServer{Char: char, start: time.Now(), sessions: map[*mapSession]struct{}{},
+		mobs: map[string][]*mob{}, nextObjID: firstObjID}
 }
 
 func (s *MapServer) Serve(l net.Listener) error {
@@ -122,6 +125,7 @@ type mapSession struct {
 	times                  []time.Duration // when each path cell is reached, from walkStart
 	walkID                 int             // bumped by each walk and map change, so stale warp timers do nothing
 	warping                bool            // between a map change and the client's CZ_NOTIFY_ACTORINIT
+	seen                   map[uint32]bool // monsters the client has been shown on this map
 }
 
 // pos is where the char is now along its walk: the last path cell already reached.
@@ -203,6 +207,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return s.useItem(sess, int(le.Uint16(p[2:])))
 	case 0x00f3:
 		return s.chat(sess, p)
+	case 0x0368:
+		return s.reqName(sess, le.Uint32(p[2:]))
 	case 0x018a:
 		return errors.New("client quit")
 	}
@@ -291,6 +297,7 @@ func (s *MapServer) changeMap(sess *mapSession, mapName string, x, y int) error 
 	}
 	sess.stand(x, y)
 	sess.warping = true
+	sess.seen = nil  // the client forgets every unit when it loads a map
 	s.Char.mu.Lock() // order s.mu -> Char.mu, as in idleUnit; Map is read under either
 	sess.char.Map, sess.char.X, sess.char.Y = mapName, x, y
 	s.Char.mu.Unlock()
@@ -328,6 +335,8 @@ func (s *MapServer) join(sess *mapSession, out []byte) error {
 	}
 	s.sessions[sess] = struct{}{}
 	s.broadcastLocked(sess, s.idleUnit(sess))
+	s.spawnMap(sess.char.Map)
+	out = append(out, s.viewPackets(sess)...)
 	_, err := sess.conn.Write(out)
 	return err
 }
