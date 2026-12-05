@@ -26,14 +26,25 @@ const (
 // A miss is 0 damage.
 // shortcut: no refine, cards, item bonuses, masteries, weapon elements, arrows or left hand yet.
 func weaponAttack(st status, mb *mob) (damage int, typ byte) {
+	return battleWeapon(st, mb, 0, nil)
+}
+
+// battleWeapon is battle_calc_weapon_attack on a monster: a normal attack when ratio is 0, else a weapon
+// skill whose damage is ratio percent (calculateSkillRatio) and whose hit chance hitRate changes
+// (modifyHitRate, before the min/max cap). Skills do not crit (is_attack_critical: no skill here has the
+// Critical damage flag). A miss is 0 damage.
+func battleWeapon(st status, mb *mob, ratio int, hitRate func(int) int) (damage int, typ byte) {
 	d := mb.def()
 	crit := false
-	if st.cri > 0 { // is_attack_critical: cri in tenths, less the target's LUK*2
+	if st.cri > 0 && ratio == 0 { // is_attack_critical: cri in tenths, less the target's LUK*2
 		crit = rng(1000) < st.cri-d.Stats[5]*2
 	}
 	if !crit { // is_attack_hitting: criticals always hit
-		hit := min(max(80+st.hit-(mb.level()+d.Stats[1]), minHitRate), maxHitRate)
-		if rng(100) >= hit {
+		hit := 80 + st.hit - (mb.level() + d.Stats[1])
+		if hitRate != nil {
+			hit = hitRate(hit)
+		}
+		if rng(100) >= min(max(hit, minHitRate), maxHitRate) {
 			return 0, dmgNormal
 		}
 	}
@@ -54,6 +65,9 @@ func weaponAttack(st status, mb *mob) (damage int, typ byte) {
 		}
 	}
 	dmg := w*sizeFix[st.weaponType][d.Size]/100 + st.batk
+	if ratio > 0 { // ATK_RATE(skillratio), before the defense
+		dmg = dmg * ratio / 100
+	}
 
 	// battle_calc_defense_reduction: hard DEF as a percent, then VIT; criticals ignore both
 	if !crit {
@@ -114,7 +128,7 @@ func (sess *mapSession) stopAttack() {
 func (s *MapServer) attack(sess *mapSession, seq int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sess.attackSeq != seq || sess.warping || sess.dead {
+	if sess.attackSeq != seq || sess.warping || sess.dead || sess.cast != nil { // unit_attack_timer_sub: not while casting
 		return
 	}
 	mb := s.mobAt(sess.char.Map, sess.attackTarget)

@@ -27,21 +27,42 @@ var skillInfNames = map[string]uint32{"passive": infPassive, "attack": infAttack
 // Skills this server refers to by ID.
 const (
 	skNVBasic    = 1   // NV_BASIC, Basic Skill
+	skSMBash     = 5   // SM_BASH
 	skNVFirstAid = 142 // NV_FIRSTAID
 )
 
+// Skill attack types, the Type of skill_db.yml (rathena e_battle_flag BF_WEAPON, BF_MAGIC, BF_MISC).
+const (
+	skillTypeNone = iota
+	skillTypeWeapon
+	skillTypeMagic
+	skillTypeMisc
+)
+
+var skillTypeNames = map[string]int{"none": skillTypeNone, "weapon": skillTypeWeapon, "magic": skillTypeMagic,
+	"misc": skillTypeMisc}
+
 // skillDef is one skill of rathena's skill_db.yml (s_skill_db).
-// shortcut: only what the skill list needs (name, levels, target type, range, SP cost, learn flags); no
-// damage, casting, requirements other than SP, or units yet.
+// shortcut: what the skill list and the common skill-use flow need (name, levels, target type, attack type,
+// range, hits, cast time, after-cast delay, SP cost, weapon requirement, learn flags); no elements, splash,
+// HP/item/ammo/status requirements, walk delays, cooldowns or units yet.
 type skillDef struct {
 	ID                     uint16
 	Name                   string // e.g. NV_BASIC
 	Desc                   string // e.g. Basic Skill
 	MaxLevel               int
 	Inf                    uint32
-	Range                  []int // by level - 1; a single value covers every level
-	SP                     []int // SpCost by level - 1
-	Quest, Wedding, Spirit bool  // IsQuest, IsWedding, IsSpirit: not learned with skill points
+	Type                   int    // skillType*: weapon, magic or misc attack
+	NoDamage               bool   // DamageFlags NoDamage: skill_castend_nodamage_id instead of the damage path
+	Range                  []int  // by level - 1; a single value covers every level
+	HitCount               []int  // HitCount by level - 1: the hits shown
+	CastTime               []int  // CastTime in ms by level - 1
+	Delay                  []int  // AfterCastActDelay in ms by level - 1
+	CastNoDex              bool   // CastTimeFlags IgnoreDex: DEX does not shorten the cast
+	CastCancel             bool   // CastCancel: being hit interrupts the cast (rathena's default is true)
+	SP                     []int  // SpCost by level - 1
+	Weapons                uint64 // Requires Weapon, a bit per weapon type; 0 is any weapon
+	Quest, Wedding, Spirit bool   // IsQuest, IsWedding, IsSpirit: not learned with skill points
 }
 
 // perLevel is skill_get_* for a per-level table: 0 below level 1, the last given value past the end.
@@ -55,6 +76,16 @@ func perLevel(t []int, lv int) int {
 
 func (d *skillDef) sp(lv int) int { return perLevel(d.SP, lv) }
 
+// castTime is skill_get_cast, delay skill_get_delay and hits skill_get_num.
+func (d *skillDef) castTime(lv int) int { return perLevel(d.CastTime, lv) }
+func (d *skillDef) delay(lv int) int    { return perLevel(d.Delay, lv) }
+func (d *skillDef) hits(lv int) int     { return perLevel(d.HitCount, lv) }
+
+// weaponOK is the Weapon part of skill_check_condition_castbegin (pc_check_weapontype).
+func (d *skillDef) weaponOK(weaponType int) bool {
+	return d.Weapons == 0 || d.Weapons&(1<<weaponType) != 0
+}
+
 // range2 is skill_get_range2 for a player: a negative range is the same distance (battle_config
 // skillrange_from_weapon is off by default).
 // shortcut: no Vulture's Eye / Snake Eye style range bonuses.
@@ -62,8 +93,9 @@ func (d *skillDef) range2(lv int) int { return abs(perLevel(d.Range, lv)) }
 
 // skillDB holds the skills by ID; without -rathena only the Novice's.
 var skillDB = map[uint16]*skillDef{
-	skNVBasic:    {ID: skNVBasic, Name: "NV_BASIC", Desc: "Basic Skill", MaxLevel: 9},
-	skNVFirstAid: {ID: skNVFirstAid, Name: "NV_FIRSTAID", Desc: "First Aid", MaxLevel: 1, Inf: infSelf, SP: []int{3}, Quest: true},
+	skNVBasic: {ID: skNVBasic, Name: "NV_BASIC", Desc: "Basic Skill", MaxLevel: 9, CastCancel: true},
+	skNVFirstAid: {ID: skNVFirstAid, Name: "NV_FIRSTAID", Desc: "First Aid", MaxLevel: 1, Inf: infSelf, NoDamage: true,
+		HitCount: []int{1}, CastCancel: true, SP: []int{3}, Quest: true},
 }
 
 // skillByName finds a skill ID by its name (skill_name2id).
@@ -118,9 +150,40 @@ func skillFromYAML(f map[string]any) (*skillDef, error) {
 		}
 		d.Inf = inf
 	}
+	if t, isStr := f["Type"].(string); isStr {
+		typ, known := skillTypeNames[strings.ToLower(t)]
+		if !known {
+			return nil, fmt.Errorf("%s: bad Type %s", d.Name, t)
+		}
+		d.Type = typ
+	}
+	if dmg, isMap := f["DamageFlags"].(map[string]any); isMap {
+		d.NoDamage = dmg["NoDamage"] == true
+	}
 	d.Range = levelValues(f["Range"], "Size")
+	d.HitCount = levelValues(f["HitCount"], "Count")
+	d.CastTime = levelValues(f["CastTime"], "Time")
+	d.Delay = levelValues(f["AfterCastActDelay"], "Time")
+	d.CastCancel = f["CastCancel"] != false
+	if flags, isMap := f["CastTimeFlags"].(map[string]any); isMap {
+		d.CastNoDex = flags["IgnoreDex"] == true
+	}
 	if req, isMap := f["Requires"].(map[string]any); isMap {
 		d.SP = levelValues(req["SpCost"], "Amount")
+		if w, isMap := req["Weapon"].(map[string]any); isMap {
+			for name, on := range w {
+				if strings.EqualFold(name, "All") {
+					continue // every weapon, as with no Weapon node
+				}
+				typ, known := weaponTypeNames[strings.ToLower(name)]
+				if !known {
+					return nil, fmt.Errorf("%s: bad Weapon %s", d.Name, name)
+				}
+				if on == true {
+					d.Weapons |= 1 << typ
+				}
+			}
+		}
 	}
 	if flags, isMap := f["Flags"].(map[string]any); isMap {
 		d.Quest = flags["IsQuest"] == true

@@ -38,7 +38,52 @@ func playerChat(msg string) []byte {
 	return b
 }
 
-const commandHelp = "Commands: @warp <map> [x y], @item <id or AegisName> [amount], @damage [n], @heal [n], @levelup [n], @exp <base> [job]"
+const commandHelp = "Commands: @warp <map> [x y], @item <id or AegisName> [amount], @damage [n], @heal [n], @levelup [n], @exp <base> [job], @useskill <skill> [level], @job <id or name>"
+
+// useSkillCommand is like rathena's @useskill: sess uses a skill at the level given, learned or not, on itself
+// (self skills) or on the nearest monster. Tests skills a class cannot learn yet.
+func (s *MapServer) useSkillCommand(sess *mapSession, f []string, lv int) string {
+	if len(f) < 2 {
+		return "Usage: @useskill <skill name or id> [level], e.g. @useskill SM_BASH 10 or @useskill 142"
+	}
+	id, ok := skillByName[strings.ToUpper(f[1])]
+	if n, err := strconv.Atoi(f[1]); err == nil {
+		id, ok = uint16(n), skillDB[uint16(n)] != nil
+	}
+	if !ok {
+		return fmt.Sprintf("Skill %q not found.", f[1])
+	}
+	d := skillDB[id]
+	lv = min(max(lv, 1), d.MaxLevel)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess.dead || sess.warping {
+		return "Not now."
+	}
+	target, name := sess.char.AccountID, "yourself"
+	if d.Inf&infSelf == 0 {
+		x, y := sess.pos()
+		var best *mob
+		bestDist := 0
+		for _, mb := range s.mobs[sess.char.Map] {
+			if mb.dead {
+				continue
+			}
+			mx, my := mb.pos()
+			if dist := chebyshev(mx-x, my-y); best == nil || dist < bestDist {
+				best, bestDist = mb, dist
+			}
+		}
+		if best == nil {
+			return "No monster on this map."
+		}
+		target, name = best.ID, best.def().Name
+	}
+	if !s.skillUse(sess, id, lv, target) {
+		return fmt.Sprintf("%s level %d on %s did not start (too far, already casting or a requirement failed).", d.Name, lv, name)
+	}
+	return fmt.Sprintf("%s level %d on %s.", d.Name, lv, name)
+}
 
 // giveCommandExp gives c base and job exp as gainExp does, but in steps of at most one level so a large
 // amount gives every level it is worth (multi_level_up only limits exp from monsters). Caller holds Char.mu.
@@ -96,6 +141,17 @@ func (s *MapServer) command(sess *mapSession, line string) error {
 			return err
 		}
 		return s.changeMap(sess, name, arg(2, 0), arg(3, 0))
+	}
+	if f[0] == "@useskill" { // takes the locks itself
+		_, err := sess.conn.Write(playerChat(s.useSkillCommand(sess, f, arg(2, 1))))
+		return err
+	}
+	if f[0] == "@job" || f[0] == "@jobchange" { // takes the locks itself
+		if reply := s.jobCommand(sess, f); reply != "" {
+			_, err := sess.conn.Write(playerChat(reply))
+			return err
+		}
+		return nil
 	}
 	s.Char.mu.Lock()
 	c := sess.char

@@ -214,6 +214,11 @@ func (s *MapServer) damagePlayer(mb *mob, sess *mapSession, dmg int) {
 	sess.conn.Write(hp)
 	if c.HP == 0 {
 		s.playerDie(sess)
+		return
+	}
+	// pc_damage: a hit interrupts a cast that can be interrupted
+	if sess.cast != nil && skillDB[sess.cast.id].CastCancel {
+		s.castCancel(sess, true)
 	}
 }
 
@@ -226,6 +231,8 @@ func (s *MapServer) playerDie(sess *mapSession) {
 	x, y := sess.pos()
 	sess.stand(x, y)
 	sess.stopAttack()
+	s.castCancel(sess, true) // status_damage on death: unit_skillcastcancel
+	sess.step = nil
 	for _, list := range s.mobs {
 		for _, mb := range list {
 			if mb.target == sess {

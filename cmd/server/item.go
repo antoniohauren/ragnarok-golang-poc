@@ -103,13 +103,66 @@ func inventoryPackets(c *Character) []byte {
 		e[67] = it.Identify & 1
 		equip = append(equip, e...)
 	}
-	for _, list := range [][]byte{normal, equip} {
-		if len(list) > 5 {
-			le.PutUint16(list[2:], uint16(len(list)))
-			out = append(out, list...)
+	if len(normal) > 5 {
+		le.PutUint16(normal[2:], uint16(len(normal)))
+		out = append(out, normal...)
+	}
+	for i, it := range c.Items { // clif_inventorylist: the equipped ammo comes after the normal items
+		if it.ID != 0 && it.Equip&eqpAmmo != 0 {
+			out = append(out, arrowEquip(c.AccountID, i+2)...)
 		}
 	}
+	if len(equip) > 5 {
+		le.PutUint16(equip[2:], uint16(len(equip)))
+		out = append(out, equip...)
+	}
 	return append(out, 0x0b, 0x0b, 0, 0) // end: invType 0, flag 0
+}
+
+// efstEquipArrow is EFST_CLIENT_ONLY_EQUIP_ARROW, the status icon 2012-11+ clients show for equipped ammo.
+const efstEquipArrow = 695
+
+// Ammo results of ZC_ACTION_FAILURE (rathena e_action_failure).
+const arrowFailSuccess = 3 // ARROWFAIL_SUCCESS: "the ammunition has been equipped"
+
+// arrowEquip is clif_arrowequip: the ammo icon and ZC_EQUIP_ARROW (0x13c) with the ammo's inventory index.
+// Ammo is not shown on the character, only in the equipment window's ammo slot.
+func arrowEquip(aid uint32, idx int) []byte {
+	b := statusIcon(efstEquipArrow, aid, true)
+	p := make([]byte, 4)
+	binary.LittleEndian.PutUint16(p, 0x013c)
+	binary.LittleEndian.PutUint16(p[2:], uint16(idx))
+	return append(b, p...)
+}
+
+// actionFailure is ZC_ACTION_FAILURE (0x13b): an ammo message (clif_arrow_fail).
+func actionFailure(typ uint16) []byte {
+	b := make([]byte, 4)
+	binary.LittleEndian.PutUint16(b, 0x013b)
+	binary.LittleEndian.PutUint16(b[2:], typ)
+	return b
+}
+
+// statusIcon is clif_status_change for an icon with no duration: ZC_MSG_STATE_CHANGE3 (0x983, display_status_timers
+// on, an infinite tick sent as 9999) to show it, ZC_MSG_STATE_CHANGE (0x196) to remove it.
+func statusIcon(typ uint16, id uint32, on bool) []byte {
+	le := binary.LittleEndian
+	if !on {
+		b := make([]byte, 9)
+		le.PutUint16(b, 0x0196)
+		le.PutUint16(b[2:], typ)
+		le.PutUint32(b[4:], id)
+		return b
+	}
+	b := make([]byte, 29)
+	le.PutUint16(b, 0x0983)
+	le.PutUint16(b[2:], typ)
+	le.PutUint32(b[4:], id)
+	b[8] = 1
+	le.PutUint32(b[9:], 9999)  // total
+	le.PutUint32(b[13:], 9999) // remaining
+	// 17 val1, 21 val2, 25 val3: 0
+	return b
 }
 
 // pickupAck is ZC_ITEM_PICKUP_ACK_V7 (0xb41) telling the client amount of item i were added.
@@ -317,6 +370,11 @@ func (s *MapServer) equip(sess *mapSession, idx int, want uint32) error {
 			}
 		}
 		c.Items[i].Equip = pos
+		if pos == eqpAmmo { // pc_equipitem: ammo gets clif_arrowequip and clif_arrow_fail(ARROWFAIL_SUCCESS), no ack
+			out = append(out, arrowEquip(c.AccountID, idx)...)
+			out = append(out, actionFailure(arrowFailSuccess)...)
+			break
+		}
 		le.PutUint32(ack[4:], pos)
 		le.PutUint16(ack[8:], spriteNumber(def))
 		out = append(out, ack...)
@@ -342,6 +400,9 @@ func (s *MapServer) unequip(sess *mapSession, idx int) error {
 		pos := c.Items[i].Equip
 		c.Items[i].Equip = 0
 		out = append(takeoffAck(idx, pos, true), zcStatus(c)...)
+		if pos&eqpAmmo != 0 { // pc_unequipitem: the ammo icon goes away
+			out = append(out, statusIcon(efstEquipArrow, c.AccountID, false)...)
+		}
 		if itemDB[c.Items[i].ID].Type == itWeapon {
 			out = append(out, attackRange(calcStatus(c).attackRange)...)
 		}
