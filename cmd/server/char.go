@@ -70,6 +70,7 @@ type Character struct {
 	Map                  string
 	X, Y                 int
 	DeleteDate           int64 // unix time, 0 = not queued
+	Items                []Item
 }
 
 // MapAuth is what the map-server will verify a client against after char select.

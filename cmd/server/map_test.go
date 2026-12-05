@@ -51,6 +51,9 @@ func TestMapEnter(t *testing.T) {
 	if string(st) != want {
 		t.Fatalf("status packets differ")
 	}
+	if b := read(t, m, 10); le.Uint16(b) != 0xb08 || le.Uint16(b[6:]) != 0xb0b { // empty inventory: start + end
+		t.Fatalf("inventory: % x", b)
+	}
 	if b := read(t, m, 2); le.Uint16(b) != 0xb1b {
 		t.Fatalf("actorinit: % x", b)
 	}
@@ -222,5 +225,80 @@ func TestStatusUpMaxHPSP(t *testing.T) {
 	}
 	if c.MaxHP != 86 || c.HP != 50 {
 		t.Fatalf("hp %d/%d", c.HP, c.MaxHP)
+	}
+}
+
+func TestItemsAndCommands(t *testing.T) {
+	c := &Character{Name: "Hero", Str: 1, Agi: 1, Vit: 1, Int: 1, Dex: 1, Luk: 1, BaseLevel: 1, HP: 40, MaxHP: 40, SP: 11, MaxSP: 11}
+	srv, cli := net.Pipe()
+	defer cli.Close()
+	s := NewMapServer(NewCharServer(nil))
+	sess := &mapSession{conn: srv, char: c}
+	chat := func(msg string) []byte {
+		p := append([]byte{0xf3, 0, 0, 0}, "Hero : "+msg+"\x00"...)
+		le.PutUint16(p[2:], uint16(len(p)))
+		return p
+	}
+	readChat := func() string {
+		t.Helper()
+		h := read(t, cli, 4)
+		if le.Uint16(h) != 0x8e {
+			t.Fatalf("want chat, got % x", h)
+		}
+		return cstr(read(t, cli, int(le.Uint16(h[2:]))-4))
+	}
+
+	go s.chat(sess, chat("@item 1213 2"))
+	for i := range 2 {
+		if b := read(t, cli, 70); le.Uint16(b) != 0xb41 || le.Uint16(b[2:]) != uint16(i+2) || le.Uint32(b[6:]) != 1213 {
+			t.Fatalf("pickup % x", b)
+		}
+	}
+	read(t, cli, 8) // weight
+	if got := readChat(); got != "Got 2 x Dagger." {
+		t.Fatalf("reply %q", got)
+	}
+	if inv := inventoryPackets(c); len(inv) != 6+5+2*68+4 || le.Uint16(inv[6:]) != 0xb39 {
+		t.Fatalf("inventory % x", inv[:12])
+	}
+
+	baseAtk := le.Uint16(zcStatus(c)[16:])
+	go s.equip(sess, 2, eqpHandR)
+	if b := read(t, cli, 11); le.Uint16(b) != 0x999 || b[10] != 0 || le.Uint32(b[4:]) != eqpHandR || le.Uint16(b[8:]) != 1 {
+		t.Fatalf("equip ack % x", b)
+	}
+	if st := read(t, cli, 44); le.Uint16(st[16:]) != baseAtk || le.Uint16(st[18:]) != 73 {
+		t.Fatalf("dagger atk: status %d equip %d", le.Uint16(st[16:]), le.Uint16(st[18:]))
+	}
+	if b := read(t, cli, 15); le.Uint16(b) != 0x1d7 || b[6] != 2 || le.Uint32(b[7:]) != 1213 {
+		t.Fatalf("sprite % x", b)
+	}
+	go s.equip(sess, 3, eqpHandR) // second dagger takes the first one off
+	if b := read(t, cli, 9); le.Uint16(b) != 0x99a || le.Uint16(b[2:]) != 2 {
+		t.Fatalf("swap takeoff % x", b)
+	}
+	read(t, cli, 11+44+15)
+	go s.unequip(sess, 3)
+	if b := read(t, cli, 9+44); le.Uint16(b) != 0x99a || b[8] != 0 || le.Uint16(b[9+18:]) != 0 {
+		t.Fatalf("unequip % x", b)
+	}
+	if b := read(t, cli, 15); le.Uint32(b[7:]) != 0 {
+		t.Fatalf("bare hand sprite % x", b)
+	}
+
+	go s.chat(sess, chat("@damage 30"))
+	if b := read(t, cli, 8); le.Uint32(b[4:]) != 10 {
+		t.Fatalf("hp after damage % x", b)
+	}
+	readChat()
+	go s.chat(sess, chat("@heal"))
+	if b := read(t, cli, 16); le.Uint32(b[4:]) != 40 {
+		t.Fatalf("hp after heal % x", b)
+	}
+	readChat()
+	go s.chat(sess, chat("@levelup 2"))
+	read(t, cli, 44+6*8)
+	if got := readChat(); got != "Base level 3." || c.StatusPoint != 3+3 || c.HP != c.MaxHP || c.MaxHP != 50 {
+		t.Fatalf("levelup %q points %d hp %d/%d", got, c.StatusPoint, c.HP, c.MaxHP)
 	}
 }

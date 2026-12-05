@@ -27,7 +27,7 @@ const (
 
 // statusPackets builds what rathena sends on map load so the status window is filled:
 // ZC_STATUS (0xbd) then ZC_PAR_CHANGE/LONGPAR/LONGLONGPAR/COUPLESTATUS updates.
-// shortcut: renewal formulas with no equipment, cards or buffs, and exp tables only for level 1; port rathena status.cpp when items exist.
+// shortcut: renewal formulas with flat equipment ATK/DEF (no STR/DEX weapon scaling, cards or buffs), and exp tables only for level 1; port rathena status.cpp when items exist.
 func statusPackets(c *Character) []byte {
 	le := binary.LittleEndian
 	stats := [6]int{int(c.Str), int(c.Agi), int(c.Vit), int(c.Int), int(c.Dex), int(c.Luk)}
@@ -52,7 +52,7 @@ func statusPackets(c *Character) []byte {
 	par(spJobLevel, int32(c.JobLevel))
 	par(spStatusPoint, int32(c.StatusPoint))
 	par(spSkillPoint, 0)
-	par(spWeight, 0)
+	par(spWeight, weight(c))
 	par(spMaxWeight, maxWeight(c))
 
 	zeny := make([]byte, 8) // ZC_LONGPAR_CHANGE
@@ -93,6 +93,7 @@ func zcStatus(c *Character) []byte {
 	stats := [6]int{int(c.Str), int(c.Agi), int(c.Vit), int(c.Int), int(c.Dex), int(c.Luk)}
 	str, agi, vit, int_, dex, luk := stats[0], stats[1], stats[2], stats[3], stats[4], stats[5]
 	blv := int(c.BaseLevel)
+	eatk, edef := equipBonus(c)
 
 	st := make([]byte, 44) // ZC_STATUS
 	le.PutUint16(st, 0x00bd)
@@ -101,9 +102,9 @@ func zcStatus(c *Character) []byte {
 		st[4+2*i], st[5+2*i] = byte(v), byte(statCost(v))
 	}
 	for i, v := range []int{
-		str + dex/5 + luk/3 + blv/4, 0, // atk (status), atk (equip)
+		str + dex/5 + luk/3 + blv/4, eatk, // atk (status), atk (equip)
 		int_ + int_/2 + dex/5 + luk/3 + blv/4, int_ + int_/2 + dex/5 + luk/3 + blv/4, // matk max, min
-		0, vit/2 + agi/5 + blv/2, // def (equip), def (status)
+		edef, vit/2 + agi/5 + blv/2, // def (equip), def (status)
 		0, int_ + blv/4 + dex/5 + vit/5, // mdef (equip), mdef (status)
 		175 + blv + dex + luk/3, 100 + blv + agi + luk/5, 1 + luk/10, // hit, flee, perfect dodge
 		1 + luk*3/10, amotion, 0, // crit, aspd, aspd bonus

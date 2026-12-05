@@ -26,6 +26,9 @@ var mapPacketLen = map[uint16]int{
 	0x018a: 4,  // CZ_REQ_DISCONNECT
 	0x00b2: 3,  // CZ_RESTART
 	0x00bb: 5,  // CZ_STATUS_CHANGE
+	0x0998: 8,  // CZ_REQ_WEAR_EQUIP
+	0x00ab: 4,  // CZ_REQ_TAKEOFF_EQUIP
+	0x00f3: -1, // CZ_REQUEST_CHAT
 }
 
 type MapServer struct {
@@ -126,7 +129,7 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 	case 0x007d:
 		log.Printf("map: %q loaded %s", sess.char.Name, sess.char.Map)
 		s.Char.mu.Lock()
-		out := statusPackets(sess.char)
+		out := append(statusPackets(sess.char), inventoryPackets(sess.char)...)
 		s.Char.mu.Unlock()
 		// ZC_NOTIFY_ACTORINIT: 2019+ clients keep the UI (hotkeys like alt+a) locked until this arrives.
 		out = append(out, 0x1b, 0x0b)
@@ -141,6 +144,12 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return s.walk(sess, p)
 	case 0x00bb:
 		return s.statusUp(sess, le.Uint16(p[2:]), int(p[4]))
+	case 0x0998:
+		return s.equip(sess, int(le.Uint16(p[2:])), le.Uint32(p[4:]))
+	case 0x00ab:
+		return s.unequip(sess, int(le.Uint16(p[2:])))
+	case 0x00f3:
+		return s.chat(sess, p)
 	case 0x018a:
 		return errors.New("client quit")
 	}
@@ -245,7 +254,11 @@ func (s *MapServer) idleUnit(sess *mapSession) []byte {
 	// 15 bodyState, 17 healthState, 19 effectState: 0
 	le.PutUint16(b[23:], c.Class)
 	le.PutUint16(b[25:], c.Hair)
-	// 27 weapon, 31 shield, 35..39 accessories: 0
+	le.PutUint32(b[27:], look(c, eqpHandR))
+	le.PutUint32(b[31:], look(c, eqpHandL))
+	le.PutUint16(b[35:], uint16(look(c, eqpHeadLow)))
+	le.PutUint16(b[37:], uint16(look(c, eqpHeadTop)))
+	le.PutUint16(b[39:], uint16(look(c, eqpHeadMid)))
 	le.PutUint16(b[41:], c.HairColor)
 	// 43 bodypalette, 45 headDir, 47 robe, 49 guild, 53 emblem, 55 honor, 57 virtue, 61 pk: 0
 	b[62] = c.Sex
