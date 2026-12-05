@@ -17,6 +17,7 @@ type mob struct {
 	nextWalk  time.Time // next random walk; zero until a player first sees it
 	dead      bool
 	respawnAt time.Time
+	dmgLog    []dmgEntry // who hurt it since it spawned, for exp and loot
 }
 
 func (mb *mob) def() *mobDef { return mobDB[mb.Spawn.MobID] }
@@ -151,7 +152,7 @@ func (s *MapServer) viewPackets(sess *mapSession) []byte {
 			delete(sess.seen, mb.ID)
 		}
 	}
-	return out
+	return append(out, s.itemViewPackets(sess)...)
 }
 
 // UnitLoop runs the monsters and refreshes every player's view each interval (MIN_MOBTHINKTIME, 100 ms).
@@ -162,6 +163,7 @@ func (s *MapServer) UnitLoop(interval time.Duration) {
 			s.respawn(name, now)
 		}
 		s.mobAI(now)
+		s.expireItems(now)
 		for sess := range s.sessions {
 			if b := s.viewPackets(sess); len(b) > 0 {
 				sess.conn.Write(b) // a dead peer's own read loop will clean it up

@@ -101,12 +101,7 @@ func statusPackets(c *Character) []byte {
 	out := zcStatus(c)
 	par := func(id uint16, v int32) { out = append(out, parChange(id, v)...) }
 	for i, v := range st.stats {
-		b := make([]byte, 14) // ZC_COUPLESTATUS: base + bonus
-		le.PutUint16(b, 0x0141)
-		le.PutUint32(b[2:], uint32(spStr+i))
-		le.PutUint32(b[6:], uint32(v))
-		le.PutUint32(b[10:], uint32(st.bonus[i]))
-		out = append(out, b...)
+		out = append(out, coupleStatus(st, i)...)
 		par(uint16(spUStr+i), int32(statCost(v)))
 	}
 	par(spHP, int32(c.HP))
@@ -119,7 +114,7 @@ func statusPackets(c *Character) []byte {
 	par(spBaseLevel, int32(c.BaseLevel))
 	par(spJobLevel, int32(c.JobLevel))
 	par(spStatusPoint, int32(c.StatusPoint))
-	par(spSkillPoint, 0)
+	par(spSkillPoint, int32(c.SkillPoint))
 	par(spWeight, weight(c))
 	par(spMaxWeight, maxWeight(c))
 
@@ -129,20 +124,41 @@ func statusPackets(c *Character) []byte {
 	le.PutUint32(zeny[4:], uint32(c.Zeny))
 	out = append(out, zeny...)
 
-	j := job(c.Class)
-	for _, e := range []struct {
-		id uint16
-		v  int64
-	}{{spBaseExp, 0}, {spJobExp, 0}, // shortcut: no exp gain yet, so exp is not stored
-		{spNextBaseExp, nextExp(j.BaseExp, int(c.BaseLevel), j.MaxBaseLevel)},
-		{spNextJobExp, nextExp(j.JobExp, int(c.JobLevel), j.MaxJobLevel)}} {
-		b := make([]byte, 12) // ZC_LONGLONGPAR_CHANGE
-		le.PutUint16(b, 0x0acb)
-		le.PutUint16(b[2:], e.id)
-		le.PutUint64(b[4:], uint64(e.v))
-		out = append(out, b...)
+	for _, id := range []uint16{spBaseExp, spJobExp, spNextBaseExp, spNextJobExp} {
+		out = append(out, expPar(c, id)...)
 	}
 	return out
+}
+
+// coupleStatus is ZC_COUPLESTATUS (0x141): stat i, base and job bonus.
+func coupleStatus(st status, i int) []byte {
+	b := make([]byte, 14)
+	binary.LittleEndian.PutUint16(b, 0x0141)
+	binary.LittleEndian.PutUint32(b[2:], uint32(spStr+i))
+	binary.LittleEndian.PutUint32(b[6:], uint32(st.stats[i]))
+	binary.LittleEndian.PutUint32(b[10:], uint32(st.bonus[i]))
+	return b
+}
+
+// expPar is ZC_LONGLONGPAR_CHANGE (0xacb) for an exp value: SP_BASEEXP, SP_JOBEXP, SP_NEXTBASEEXP or SP_NEXTJOBEXP.
+func expPar(c *Character, id uint16) []byte {
+	j := job(c.Class)
+	var v int64
+	switch id {
+	case spBaseExp:
+		v = c.BaseExp
+	case spJobExp:
+		v = c.JobExp
+	case spNextBaseExp:
+		v = nextExp(j.BaseExp, int(c.BaseLevel), j.MaxBaseLevel)
+	case spNextJobExp:
+		v = nextExp(j.JobExp, int(c.JobLevel), j.MaxJobLevel)
+	}
+	b := make([]byte, 12)
+	binary.LittleEndian.PutUint16(b, 0x0acb)
+	binary.LittleEndian.PutUint16(b[2:], id)
+	binary.LittleEndian.PutUint64(b[4:], uint64(v))
+	return b
 }
 
 // maxWeight is the job's base weight plus 30 per STR, in tenths (status_calc_pc).

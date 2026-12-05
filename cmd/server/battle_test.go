@@ -133,7 +133,7 @@ func TestAttackMob(t *testing.T) {
 	s.mu.Lock()
 	sess.seen[5] = true
 	s.mu.Unlock()
-	go s.damageMob(near, 1)
+	go s.damageMob(sess, near, 1)
 	if b := read(t, cli, 14); le.Uint16(b) != 0x977 || le.Uint32(b[2:]) != 5 || le.Uint32(b[6:]) != 2 || le.Uint32(b[10:]) != 3 {
 		t.Fatalf("hp bar % x", b)
 	}

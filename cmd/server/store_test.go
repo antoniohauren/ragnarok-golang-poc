@@ -261,6 +261,7 @@ func TestSQLStore(t *testing.T) {
 	}
 
 	c.BaseLevel, c.Str, c.StatusPoint, c.X, c.Y = 5, 9, 3, 30, 40
+	c.BaseExp, c.JobExp, c.SkillPoint = 70, 12, 2
 	c.Items = []Item{{ID: 1201, Amount: 1, Equip: eqpHandR, Identify: 1}, {ID: 2301, Amount: 1, Identify: 1}, newItem(501, 12), loaded[0]}
 	if err := s.SaveChar(c); err != nil {
 		t.Fatal(err)
@@ -274,7 +275,8 @@ func TestSQLStore(t *testing.T) {
 	}
 	got := list[0]
 	if got.ID != c.ID || got.Slot != 2 || got.BaseLevel != 5 || got.Str != 9 || got.StatusPoint != 3 ||
-		got.X != 30 || got.Y != 40 || got.Map != "iz_int" || got.Sex != 0 || got.HairColor != 2 {
+		got.X != 30 || got.Y != 40 || got.Map != "iz_int" || got.Sex != 0 || got.HairColor != 2 ||
+		got.BaseExp != 70 || got.JobExp != 12 || got.SkillPoint != 2 {
 		t.Fatalf("loaded %+v", got)
 	}
 	if len(got.Items) != 4 {

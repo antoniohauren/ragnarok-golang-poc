@@ -60,11 +60,13 @@ type Character struct {
 	Name                 string
 	Class                uint16
 	BaseLevel, JobLevel  uint16
+	BaseExp, JobExp      int64 // toward the next level
 	Zeny                 int32
 	Str, Agi, Vit        byte
 	Int, Dex, Luk        byte
 	HP, MaxHP, SP, MaxSP int64
 	StatusPoint          uint16
+	SkillPoint           uint16
 	Hair, HairColor      uint16
 	Sex                  byte // 0 female, 1 male
 	Map                  string
@@ -297,8 +299,9 @@ func charInfo(c *Character) []byte {
 	b := make([]byte, charInfoSize)
 	le := binary.LittleEndian
 	le.PutUint32(b[0:], c.ID)
-	// 4 exp(8), 12 zeny, 16 jobexp(8)
+	le.PutUint64(b[4:], uint64(c.BaseExp))
 	le.PutUint32(b[12:], uint32(c.Zeny))
+	le.PutUint64(b[16:], uint64(c.JobExp))
 	le.PutUint32(b[24:], uint32(c.JobLevel))
 	// 28 bodystate, 32 healthstate, 36 effectstate, 40 virtue, 44 honor
 	le.PutUint16(b[48:], c.StatusPoint)
@@ -311,7 +314,8 @@ func charInfo(c *Character) []byte {
 	le.PutUint16(b[86:], c.Hair)
 	// 88 body, 90 weapon
 	le.PutUint16(b[92:], c.BaseLevel)
-	// 94 skill points, 96 head bottom, 98 shield, 100 head top, 102 head mid
+	le.PutUint16(b[94:], c.SkillPoint)
+	// 96 head bottom, 98 shield, 100 head top, 102 head mid
 	le.PutUint16(b[104:], c.HairColor)
 	// 106 clothes color
 	copy(b[108:131], c.Name)
