@@ -18,8 +18,10 @@ type mobDef struct {
 	BaseExp, JobExp       int
 	Atk1, Atk2, Def, MDef int
 	Stats                 [6]int // STR..LUK
-	Range                 int
-	WalkSpeed             int // ms per cell
+	Range                 int    // attack range (rhw.range)
+	ViewRange             int    // SkillRange (range2): how far an aggressive monster looks for targets
+	ChaseRange            int    // range3: how far it keeps chasing without walking a new path
+	WalkSpeed             int    // ms per cell
 	AttackDelay           int
 	AttackMotion          int
 	DamageMotion          int
@@ -33,11 +35,14 @@ type mobDef struct {
 // Monster mode flags, rathena mmo.hpp e_mode (the ones this server uses).
 const (
 	mdCanMove      = 0x1
+	mdAggressive   = 0x4
 	mdNoRandomWalk = 0x20
+	mdCanAttack    = 0x80
 )
 
 // mobModeNames are the Modes keys of mob_db.yml this server uses, lower case.
-var mobModeNames = map[string]uint32{"canmove": mdCanMove, "norandomwalk": mdNoRandomWalk}
+var mobModeNames = map[string]uint32{"canmove": mdCanMove, "aggressive": mdAggressive,
+	"norandomwalk": mdNoRandomWalk, "canattack": mdCanAttack}
 
 // mobAIModes are the modes of each Ai type, rathena mob.hpp e_aegis_monstertype. Unknown types are 06 (none).
 var mobAIModes = map[string]uint32{
@@ -82,7 +87,8 @@ func mobFromYAML(f map[string]any) *mobDef {
 		Level: num("Level", 1), HP: num("Hp", 1), SP: num("Sp", 1),
 		BaseExp: num("BaseExp", 0), JobExp: num("JobExp", 0),
 		Atk1: num("Attack", 0), Atk2: num("Attack2", 0), Def: num("Defense", 0), MDef: num("MagicDefense", 0),
-		Range: num("AttackRange", 0), WalkSpeed: num("WalkSpeed", walkSpeed),
+		Range: num("AttackRange", 0), ViewRange: num("SkillRange", 0), ChaseRange: num("ChaseRange", 0),
+		WalkSpeed:   num("WalkSpeed", walkSpeed),
 		AttackDelay: num("AttackDelay", 0), AttackMotion: num("AttackMotion", 0), DamageMotion: num("DamageMotion", 0),
 	}
 	d.AegisName, _ = f["AegisName"].(string)

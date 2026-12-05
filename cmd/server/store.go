@@ -81,7 +81,8 @@ func (s *SQLStore) RecordLogin(accountID uint32, ip string) error {
 
 const charColumns = "`char_id`, `account_id`, `char_num`, `name`, `class`, `base_level`, `job_level`, `zeny`, " +
 	"`str`, `agi`, `vit`, `int`, `dex`, `luk`, `hp`, `max_hp`, `sp`, `max_sp`, `status_point`, " +
-	"`hair`, `hair_color`, `sex`, `last_map`, `last_x`, `last_y`, `delete_date`, `base_exp`, `job_exp`, `skill_point`"
+	"`hair`, `hair_color`, `sex`, `last_map`, `last_x`, `last_y`, `delete_date`, `base_exp`, `job_exp`, `skill_point`, " +
+	"`save_map`, `save_x`, `save_y`"
 
 func (s *SQLStore) LoadChars(accountID uint32) ([]*Character, error) {
 	rows, err := s.db.Query("SELECT "+charColumns+" FROM `char` WHERE `account_id` = ?", accountID)
@@ -97,7 +98,7 @@ func (s *SQLStore) LoadChars(accountID uint32) ([]*Character, error) {
 		if err := rows.Scan(&c.ID, &c.AccountID, &c.Slot, &c.Name, &c.Class, &c.BaseLevel, &c.JobLevel, &c.Zeny,
 			&stats[0], &stats[1], &stats[2], &stats[3], &stats[4], &stats[5], &c.HP, &c.MaxHP, &c.SP, &c.MaxSP,
 			&c.StatusPoint, &c.Hair, &c.HairColor, &sex, &c.Map, &c.X, &c.Y, &c.DeleteDate,
-			&c.BaseExp, &c.JobExp, &c.SkillPoint); err != nil {
+			&c.BaseExp, &c.JobExp, &c.SkillPoint, &c.Save.Map, &c.Save.X, &c.Save.Y); err != nil {
 			return nil, err
 		}
 		c.Str, c.Agi, c.Vit = clampStat(stats[0]), clampStat(stats[1]), clampStat(stats[2])

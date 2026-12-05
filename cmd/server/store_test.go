@@ -276,7 +276,7 @@ func TestSQLStore(t *testing.T) {
 	got := list[0]
 	if got.ID != c.ID || got.Slot != 2 || got.BaseLevel != 5 || got.Str != 9 || got.StatusPoint != 3 ||
 		got.X != 30 || got.Y != 40 || got.Map != "iz_int" || got.Sex != 0 || got.HairColor != 2 ||
-		got.BaseExp != 70 || got.JobExp != 12 || got.SkillPoint != 2 {
+		got.BaseExp != 70 || got.JobExp != 12 || got.SkillPoint != 2 || got.Save != (startPoint{"iz_int", 18, 26}) {
 		t.Fatalf("loaded %+v", got)
 	}
 	if len(got.Items) != 4 {

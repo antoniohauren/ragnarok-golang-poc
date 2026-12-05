@@ -231,6 +231,12 @@ func TestRathenaMobs(t *testing.T) {
 	if p := db[1002]; p == nil || p.Name != "Poring" || p.HP != 50 || p.Level != 1 || p.WalkSpeed != 400 || p.Mode != 0x83 {
 		t.Fatalf("poring %+v", p)
 	}
+	if p := db[1002]; p.Range != 1 || p.ViewRange != 10 || p.ChaseRange != 12 || p.Mode&mdAggressive != 0 {
+		t.Fatalf("poring ranges %d/%d/%d mode %x", p.Range, p.ViewRange, p.ChaseRange, p.Mode)
+	}
+	if scorpion := db[1001]; scorpion == nil || scorpion.Mode&(mdAggressive|mdCanAttack) != mdAggressive|mdCanAttack {
+		t.Fatalf("scorpion %+v", scorpion)
+	}
 	if plant := db[1080]; plant == nil || plant.Mode&mdCanMove != 0 {
 		t.Fatalf("green plant %+v", plant)
 	}

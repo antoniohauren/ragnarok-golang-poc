@@ -92,9 +92,21 @@ func (s *MapServer) handle(c net.Conn) {
 	sess := &mapSession{conn: c}
 	defer s.leave(sess)
 	defer func() { // runs before leave: save progress on logout, like rathena's map_quit
-		if sess.char != nil {
-			s.Char.SaveChar(sess.char)
+		if sess.char == nil {
+			return
 		}
+		s.mu.Lock()
+		dead := sess.dead
+		s.mu.Unlock()
+		if dead { // map_quit: a dead char is saved revived at its save point (pc_setrestartvalue, pc_setpos)
+			s.Char.mu.Lock()
+			c := sess.char
+			c.HP, c.SP = c.MaxHP, max(c.SP, c.MaxSP)
+			save := savePoint(c)
+			c.Map, c.X, c.Y = save.Map, save.X, save.Y
+			s.Char.mu.Unlock()
+		}
+		s.Char.SaveChar(sess.char)
 	}()
 	for {
 		pkt, err := readPacket(r, mapPacketLen)
@@ -124,6 +136,7 @@ type mapSession struct {
 	walker
 	walkID  int             // bumped by each walk and map change, so stale warp timers do nothing
 	warping bool            // between a map change and the client's CZ_NOTIFY_ACTORINIT
+	dead    bool            // HP reached 0; waiting for CZ_RESTART
 	seen    map[uint32]bool // monsters the client has been shown on this map
 	// attack state, guarded by MapServer.mu
 	attackTarget   uint32
@@ -256,6 +269,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return s.requestAct(sess, le.Uint32(p[2:]), p[6])
 	case 0x0362:
 		return s.pickup(sess, le.Uint32(p[2:]))
+	case 0x00b2:
+		return s.restart(sess, p[2])
 	case 0x018a:
 		return errors.New("client quit")
 	}
@@ -269,7 +284,7 @@ func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	x := int(p[2])<<2 | int(p[3]>>6)
 	y := int(p[3]&0x3f)<<4 | int(p[4]>>4)
 	s.mu.Lock()
-	if sess.warping {
+	if sess.warping || sess.dead {
 		s.mu.Unlock()
 		return nil
 	}
@@ -496,6 +511,9 @@ func (s *MapServer) enter(c net.Conn, p []byte) (*Character, error) {
 		// max HP/SP are derived, so recompute them like status_calc_pc on login (the job DB may have changed)
 		char.MaxHP, char.MaxSP = maxHPSP(char)
 		char.HP, char.SP = min(char.HP, char.MaxHP), min(char.SP, char.MaxSP)
+		if char.HP <= 0 { // saved dead (it should not be, see map_quit): back on its feet
+			char.HP = char.MaxHP
+		}
 	}
 	s.Char.mu.Unlock()
 	if char == nil {

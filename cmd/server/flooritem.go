@@ -216,7 +216,7 @@ func (s *MapServer) pickup(sess *mapSession, id uint32) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fi := s.items[id]
-	if fi == nil || fi.Map != sess.char.Map || sess.warping {
+	if fi == nil || fi.Map != sess.char.Map || sess.warping || sess.dead {
 		_, err := sess.conn.Write(pickupFail(failPickup))
 		return err
 	}

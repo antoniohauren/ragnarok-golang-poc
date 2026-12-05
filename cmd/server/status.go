@@ -36,6 +36,7 @@ type status struct {
 	def, def2, mdef, mdef2 int
 	hit, flee, flee2, cri  int // flee2 and cri in tenths, as rathena keeps them
 	amotion                int
+	dmotion                int // how long being hit takes, ZC_NOTIFY_ACT's damage speed
 	weaponType             int
 	weaponLevel            int // 0 bare-handed
 	attackRange            int
@@ -85,7 +86,8 @@ func calcStatus(c *Character) status {
 	a := job(c.Class).BaseASPD[st.weaponType]
 	a -= a * (4*agi + dex) / 1000
 	st.amotion = min(max(a, minAmotion), amotionZeroASPD)
-	st.attackRange = max(st.attackRange, 1) // bare hands and weapons without a range reach 1 cell
+	st.dmotion = min(max(800-agi*4, 400), 800) // status_calc_bl_main for players
+	st.attackRange = max(st.attackRange, 1)    // bare hands and weapons without a range reach 1 cell
 	return st
 }
 
