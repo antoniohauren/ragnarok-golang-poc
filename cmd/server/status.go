@@ -37,6 +37,8 @@ type status struct {
 	hit, flee, flee2, cri  int // flee2 and cri in tenths, as rathena keeps them
 	amotion                int
 	weaponType             int
+	weaponLevel            int // 0 bare-handed
+	attackRange            int
 }
 
 func (st status) total(i int) int { return st.stats[i] + st.bonus[i] }
@@ -58,6 +60,8 @@ func calcStatus(c *Character) status {
 		if it.Equip&eqpHandR != 0 && def.Type == itWeapon {
 			st.weaponType = int(def.WeaponType)
 			st.watk += def.Atk
+			st.weaponLevel = def.WeaponLevel
+			st.attackRange = def.Range
 		}
 	}
 
@@ -81,6 +85,7 @@ func calcStatus(c *Character) status {
 	a := job(c.Class).BaseASPD[st.weaponType]
 	a -= a * (4*agi + dex) / 1000
 	st.amotion = min(max(a, minAmotion), amotionZeroASPD)
+	st.attackRange = max(st.attackRange, 1) // bare hands and weapons without a range reach 1 cell
 	return st
 }
 
@@ -110,6 +115,7 @@ func statusPackets(c *Character) []byte {
 	par(spMaxSP, int32(c.MaxSP))
 	par(spSpeed, walkSpeed)
 	par(spASPD, int32(st.amotion))
+	out = append(out, attackRange(st.attackRange)...)
 	par(spBaseLevel, int32(c.BaseLevel))
 	par(spJobLevel, int32(c.JobLevel))
 	par(spStatusPoint, int32(c.StatusPoint))

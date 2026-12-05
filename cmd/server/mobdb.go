@@ -25,6 +25,8 @@ type mobDef struct {
 	DamageMotion          int
 	MVP                   bool   // gives MVP exp
 	Mode                  uint32 // md* flags, from Ai and Modes
+	Size                  int    // sz*
+	Element, ElementLevel int    // el*, 1-4
 	Drops                 []mobDrop
 }
 
@@ -89,6 +91,13 @@ func mobFromYAML(f map[string]any) *mobDef {
 		d.Stats[i] = num(k, 1)
 	}
 	d.MVP = num("MvpExp", 0) > 0
+	if s, ok := f["Size"].(string); ok {
+		d.Size = sizeNames[strings.ToLower(s)]
+	}
+	if e, ok := f["Element"].(string); ok {
+		d.Element = elementNames[strings.ToLower(e)]
+	}
+	d.ElementLevel = min(max(num("ElementLevel", 1), 1), 4)
 	d.Mode = mobAIModes["06"]
 	switch ai := f["Ai"].(type) { // "Ai: 02" may decode as a number
 	case string:

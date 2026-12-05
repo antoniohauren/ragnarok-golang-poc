@@ -321,6 +321,9 @@ func (s *MapServer) equip(sess *mapSession, idx int, want uint32) error {
 		le.PutUint16(ack[8:], spriteNumber(def))
 		out = append(out, ack...)
 		out = append(out, zcStatus(c)...)
+		if def.Type == itWeapon { // the reach may change (clif_attackrange)
+			out = append(out, attackRange(calcStatus(c).attackRange)...)
+		}
 		sprite = spriteChange(c, pos)
 	}
 	s.Char.mu.Unlock()
@@ -339,6 +342,9 @@ func (s *MapServer) unequip(sess *mapSession, idx int) error {
 		pos := c.Items[i].Equip
 		c.Items[i].Equip = 0
 		out = append(takeoffAck(idx, pos, true), zcStatus(c)...)
+		if itemDB[c.Items[i].ID].Type == itWeapon {
+			out = append(out, attackRange(calcStatus(c).attackRange)...)
+		}
 		sprite = spriteChange(c, pos)
 	}
 	s.Char.mu.Unlock()

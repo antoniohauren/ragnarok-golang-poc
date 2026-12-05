@@ -61,6 +61,10 @@ func main() {
 		}
 		log.Printf("job database: %d classes in %s", len(jobDB), time.Since(start).Round(time.Millisecond))
 
+		if sizeFix, attrFix, err = LoadBattleDB(*rathena, *mode); err != nil {
+			log.Fatalf("size/element tables: %v", err)
+		}
+
 		start = time.Now()
 		if mobDB, err = LoadMobDB(*rathena, *mode); err != nil {
 			log.Fatalf("mob database: %v", err)
