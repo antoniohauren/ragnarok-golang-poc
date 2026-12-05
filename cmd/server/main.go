@@ -1,12 +1,16 @@
 // Command server is a minimal Ragnarok Online login + char + map server modeled on rathena.
-// Both run in one process and share memory; accounts and characters are not persisted.
+// All three run in one process and share memory. With -db (or RAGNAROK_DB) accounts and characters
+// are kept in rathena's MySQL/MariaDB tables; without it they live only in memory.
 package main
 
 import (
 	"flag"
 	"log"
 	"net"
+	"os"
+	"os/signal"
 	"strconv"
+	"time"
 )
 
 func main() {
@@ -16,16 +20,39 @@ func main() {
 	charName := flag.String("char-name", "rAthenaGo", "server name shown in the list")
 	mapIP := flag.String("map-ip", "127.0.0.1", "map server IP, sent to the client after char select and listened on")
 	mapPort := flag.Uint("map-port", 5121, "map server port sent to the client after char select")
+	dsn := flag.String("db", os.Getenv("RAGNAROK_DB"), "MySQL/MariaDB DSN with rathena's tables, e.g. user:pass@tcp(127.0.0.1:3306)/ragnarok; empty keeps everything in memory")
+	autosave := flag.Duration("autosave", 5*time.Minute, "how often online characters are saved to the database")
 	flag.Parse()
 
 	login := NewLoginServer()
 	// shortcut: char server is in-process, so the list is static; add 0x2710 registration for separate processes.
 	login.CharServers = []ServerEntry{{IP: net.ParseIP(*charIP), Port: uint16(*charPort), Name: *charName}}
-	login.AddAccount("test", "test", 'M')
-	login.AddAccount("test2", "test2", 'F')
-
 	char := NewCharServer(login)
 	char.MapIP, char.MapPort = net.ParseIP(*mapIP), uint16(*mapPort)
+	if *dsn != "" {
+		store, err := OpenSQLStore(*dsn)
+		if err != nil {
+			log.Fatalf("database: %v", err)
+		}
+		login.Store, char.Store = store, store
+		log.Printf("database connected: accounts and characters are saved (autosave every %s)", *autosave)
+	} else {
+		login.AddAccount("test", "test", 'M')
+		login.AddAccount("test2", "test2", 'F')
+		log.Printf("no -db given: accounts and characters live in memory (test/test, test2/test2)")
+	}
+	mapServer := NewMapServer(char)
+	if *dsn != "" {
+		go mapServer.Autosave(*autosave)
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, os.Interrupt)
+		go func() { // Ctrl+C: save who is online before exiting
+			<-stop
+			log.Printf("shutting down: saving online characters")
+			mapServer.SaveAll()
+			os.Exit(0)
+		}()
+	}
 
 	ll, err := net.Listen("tcp", *loginAddr)
 	if err != nil {
@@ -35,7 +62,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("login server on %s (accounts: test/test, test2/test2, or user_M/user_F to register)", ll.Addr())
+	log.Printf("login server on %s (user_M/user_F registers a new account)", ll.Addr())
 	ml, err := net.Listen("tcp", net.JoinHostPort(*mapIP, strconv.Itoa(int(*mapPort))))
 	if err != nil {
 		log.Fatal(err)
@@ -43,6 +70,6 @@ func main() {
 	log.Printf("char server on %s", cl.Addr())
 	log.Printf("map server on %s", ml.Addr())
 	go func() { log.Fatal(char.Serve(cl)) }()
-	go func() { log.Fatal(NewMapServer(char).Serve(ml)) }()
+	go func() { log.Fatal(mapServer.Serve(ml)) }()
 	log.Fatal(login.Serve(ll))
 }

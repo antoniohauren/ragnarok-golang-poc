@@ -73,6 +73,7 @@ type AuthNode struct {
 
 type LoginServer struct {
 	CharServers []ServerEntry
+	Store       Store // nil = accounts live only in memory
 
 	mu       sync.Mutex
 	accounts map[string]*Account
@@ -231,11 +232,13 @@ func (s *LoginServer) login(sess *session, user, rawPass string, checkPass func(
 			return s.refuse(sess, code)
 		}
 	}
-	s.mu.Lock()
-	acc, ok := s.accounts[user]
-	s.mu.Unlock()
+	acc, err := s.account(user)
+	if err != nil {
+		log.Printf("login: loading account %q: %v", user, err)
+		return s.refuse(sess, refuseRejected)
+	}
 	switch {
-	case !ok:
+	case acc == nil || acc.Sex == 'S': // 'S' is rathena's char/map-server account, never a player
 		return s.refuse(sess, refuseUnregistered)
 	case !checkPass(acc):
 		return s.refuse(sess, refuseWrongPassword)
@@ -250,9 +253,28 @@ func (s *LoginServer) login(sess *session, user, rawPass string, checkPass func(
 	s.mu.Lock()
 	s.auth[acc.ID] = node
 	s.mu.Unlock()
+	if s.Store != nil {
+		if err := s.Store.RecordLogin(acc.ID, node.IP.String()); err != nil {
+			log.Printf("login: recording login of %q: %v", user, err)
+		}
+	}
 
 	log.Printf("account %q (%d) accepted", user, acc.ID)
 	return write(sess, buildAcceptLogin(node, s.CharServers))
+}
+
+// account finds user in memory, then in the Store, caching what the Store returns. nil means no such account.
+func (s *LoginServer) account(user string) (*Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a, ok := s.accounts[user]; ok || s.Store == nil {
+		return a, nil
+	}
+	a, err := s.Store.LoadAccount(user)
+	if a != nil {
+		s.accounts[user] = a
+	}
+	return a, err
 }
 
 // register creates an account from a "user_M"/"user_F" login, following rathena's login_mmo_auth_new.
@@ -261,13 +283,32 @@ func (s *LoginServer) register(user, pass string, sex byte) (uint32, bool) {
 	if len(user) < minNameLength || len(pass) < minPasswordLength {
 		return refuseWrongPassword, false
 	}
+	// the lock covers the existence check and the insert: rathena's login.userid is not a unique key
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.accounts[user]; exists {
+	existing := s.accounts[user]
+	if existing == nil && s.Store != nil {
+		var err error
+		if existing, err = s.Store.LoadAccount(user); err != nil {
+			log.Printf("login: loading account %q: %v", user, err)
+			return refuseRejected, false
+		}
+	}
+	if existing != nil {
 		log.Printf("account %q already exists", user)
 		return refuseWrongPassword, false
 	}
-	a := s.addAccountLocked(user, pass, sex)
+	var a *Account
+	if s.Store != nil {
+		var err error
+		if a, err = s.Store.CreateAccount(user, pass, sex); err != nil {
+			log.Printf("login: creating account %q: %v", user, err)
+			return refuseRejected, false
+		}
+		s.accounts[user] = a
+	} else {
+		a = s.addAccountLocked(user, pass, sex)
+	}
 	log.Printf("account created: %q (id %d, sex %c)", user, a.ID, sex)
 	return 0, true
 }

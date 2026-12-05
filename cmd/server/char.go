@@ -83,6 +83,7 @@ type CharServer struct {
 	Login   *LoginServer
 	MapIP   net.IP
 	MapPort uint16
+	Store   Store // nil = characters live only in memory
 
 	mu      sync.Mutex
 	nextID  uint32
@@ -184,6 +185,10 @@ func (s *CharServer) enter(sess *charSession, p []byte) error {
 		return fmt.Errorf("auth failed for aid %d", aid)
 	}
 	sess.auth = node
+	if err := s.loadChars(aid); err != nil {
+		s.write(sess, []byte{0x6c, 0x00, 0})
+		return fmt.Errorf("loading chars of aid %d: %w", aid, err)
+	}
 	if err := s.sendCharList(sess); err != nil {
 		return err
 	}
@@ -193,6 +198,41 @@ func (s *CharServer) enter(sess *charSession, p []byte) error {
 	le.PutUint32(out[2:], randUint32()%0xffff)
 	le.PutUint32(out[6:], aid)
 	return s.write(sess, out)
+}
+
+// loadChars reads an account's characters from the Store into memory. Characters already in memory win,
+// since a map session may be holding (and changing) them.
+func (s *CharServer) loadChars(aid uint32) error {
+	if s.Store == nil {
+		return nil
+	}
+	list, err := s.Store.LoadChars(aid)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range list {
+		if _, ok := s.chars[c.ID]; !ok {
+			s.chars[c.ID] = c
+			s.names[strings.ToLower(c.Name)] = true
+		}
+	}
+	return nil
+}
+
+// SaveChar writes c to the Store. It copies c under the lock, so callers must not hold s.mu.
+func (s *CharServer) SaveChar(c *Character) {
+	if s.Store == nil {
+		return
+	}
+	s.mu.Lock()
+	snap := *c
+	snap.Items = append([]Item(nil), c.Items...)
+	s.mu.Unlock()
+	if err := s.Store.SaveChar(&snap); err != nil {
+		log.Printf("char: saving %q (id %d): %v", snap.Name, snap.ID, err)
+	}
 }
 
 func (s *CharServer) accountChars(aid uint32) []*Character {
@@ -312,7 +352,16 @@ func (s *CharServer) makeChar(sess *charSession, p []byte) error {
 
 	s.mu.Lock()
 	key := strings.ToLower(name)
-	if s.names[key] {
+	taken := s.names[key]
+	if !taken && s.Store != nil {
+		var err error
+		if taken, err = s.Store.NameTaken(name); err != nil {
+			s.mu.Unlock()
+			log.Printf("char: checking name %q: %v", name, err)
+			return refuse(0xff)
+		}
+	}
+	if taken {
 		s.mu.Unlock()
 		return refuse(0x00) // name already exists
 	}
@@ -323,14 +372,23 @@ func (s *CharServer) makeChar(sess *charSession, p []byte) error {
 		}
 	}
 	c := &Character{
-		ID: s.nextID, AccountID: sess.auth.AccountID, Slot: slot, Name: name, Class: uint16(job),
+		AccountID: sess.auth.AccountID, Slot: slot, Name: name, Class: uint16(job),
 		BaseLevel: 1, JobLevel: 1, Str: 1, Agi: 1, Vit: 1, Int: 1, Dex: 1, Luk: 1,
 		StatusPoint: startStatPoints, Hair: hair, HairColor: hairColor, Sex: sex,
 		Map: start.Map, X: start.X, Y: start.Y,
 	}
 	c.MaxHP, c.MaxSP = maxHPSP(c)
 	c.HP, c.SP = c.MaxHP, c.MaxSP
-	s.nextID++
+	if s.Store != nil {
+		if err := s.Store.CreateChar(c); err != nil { // the database assigns the char ID
+			s.mu.Unlock()
+			log.Printf("char: creating %q: %v", name, err)
+			return refuse(0xff)
+		}
+	} else {
+		c.ID = s.nextID
+		s.nextID++
+	}
 	s.chars[c.ID] = c
 	s.names[key] = true
 	s.mu.Unlock()
@@ -361,6 +419,9 @@ func (s *CharServer) deleteReserve(sess *charSession, cid uint32) error {
 			result = 1
 		}
 		s.mu.Unlock()
+		if result == 1 {
+			s.SaveChar(c)
+		}
 	}
 	out := make([]byte, 14) // HC_DELETE_CHAR3_RESERVED, date = remaining seconds = 0
 	binary.LittleEndian.PutUint16(out, 0x828)
@@ -375,6 +436,9 @@ func (s *CharServer) deleteAccept(sess *charSession, cid uint32) error {
 		s.mu.Lock()
 		if c.DeleteDate == 0 || c.DeleteDate > time.Now().Unix() {
 			result = 4 // not queued or delay not passed
+		} else if err := s.deleteStored(cid); err != nil {
+			log.Printf("char: deleting %q (id %d): %v", c.Name, cid, err)
+			result = 3
 		} else {
 			delete(s.chars, cid)
 			delete(s.names, strings.ToLower(c.Name))
@@ -397,9 +461,17 @@ func (s *CharServer) deleteCancel(sess *charSession, cid uint32) error {
 		s.mu.Lock()
 		c.DeleteDate = 0
 		s.mu.Unlock()
+		s.SaveChar(c)
 		result = 1
 	}
 	return s.write(sess, deleteAck(0x82c, cid, result))
+}
+
+func (s *CharServer) deleteStored(cid uint32) error {
+	if s.Store == nil {
+		return nil
+	}
+	return s.Store.DeleteChar(cid)
 }
 
 func deleteAck(cmd uint16, cid, result uint32) []byte {

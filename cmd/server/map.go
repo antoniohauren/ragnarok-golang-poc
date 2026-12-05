@@ -29,6 +29,7 @@ var mapPacketLen = map[uint16]int{
 	0x0998: 8,  // CZ_REQ_WEAR_EQUIP
 	0x00ab: 4,  // CZ_REQ_TAKEOFF_EQUIP
 	0x00f3: -1, // CZ_REQUEST_CHAT
+	0x08c9: 2,  // CZ_REQ_SE_CASH_TAB_CODE (cash shop list, sent on map load by 2025 clients): ignored
 }
 
 type MapServer struct {
@@ -53,6 +54,26 @@ func (s *MapServer) Serve(l net.Listener) error {
 	}
 }
 
+// Autosave saves every loaded character each interval, like rathena's autosave_time, so a crash loses at most that much.
+func (s *MapServer) Autosave(interval time.Duration) {
+	for range time.Tick(interval) {
+		s.SaveAll()
+	}
+}
+
+// SaveAll saves every character currently on a map.
+func (s *MapServer) SaveAll() {
+	s.mu.Lock()
+	chars := make([]*Character, 0, len(s.sessions))
+	for sess := range s.sessions {
+		chars = append(chars, sess.char)
+	}
+	s.mu.Unlock()
+	for _, c := range chars {
+		s.Char.SaveChar(c)
+	}
+}
+
 // tick is the server clock the client syncs to, in milliseconds.
 func (s *MapServer) tick() uint32 { return uint32(time.Since(s.start).Milliseconds()) }
 
@@ -61,6 +82,11 @@ func (s *MapServer) handle(c net.Conn) {
 	r := bufio.NewReader(c)
 	sess := &mapSession{conn: c}
 	defer s.leave(sess)
+	defer func() { // runs before leave: save progress on logout, like rathena's map_quit
+		if sess.char != nil {
+			s.Char.SaveChar(sess.char)
+		}
+	}()
 	for {
 		pkt, err := readPacket(r, mapPacketLen)
 		if err != nil {
