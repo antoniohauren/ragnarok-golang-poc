@@ -33,6 +33,7 @@ var mapPacketLen = map[uint16]int{
 	0x0439: 8,  // CZ_USE_ITEM2
 	0x00f3: -1, // CZ_REQUEST_CHAT
 	0x08c9: 2,  // CZ_REQ_SE_CASH_TAB_CODE (cash shop list, sent on map load by 2025 clients): ignored
+	0x0b6d: 6,  // CZ_SE_CASHSHOP_OPEN2 (cash shop button): ignored, no cash shop
 	0x0ac0: 26, // CZ_REQ_OPEN_MAILBOX (RODEX): ignored, no mail yet
 	0x09e9: 2,  // CZ_CLOSE_MAILBOX: ignored
 }
@@ -134,10 +135,11 @@ type mapSession struct {
 	conn net.Conn
 	char *Character
 	walker
-	walkID  int             // bumped by each walk and map change, so stale warp timers do nothing
-	warping bool            // between a map change and the client's CZ_NOTIFY_ACTORINIT
-	dead    bool            // HP reached 0; waiting for CZ_RESTART
-	seen    map[uint32]bool // monsters the client has been shown on this map
+	walkID  int  // bumped by each walk and map change, so stale warp timers do nothing
+	warping bool // between a map change and the client's CZ_NOTIFY_ACTORINIT
+	dead    bool // HP reached 0; waiting for CZ_RESTART
+	regenState
+	seen map[uint32]bool // monsters the client has been shown on this map
 	// attack state, guarded by MapServer.mu
 	attackTarget   uint32
 	attackContinue bool      // keep attacking (CZ_REQUEST_ACT2 action 7)
@@ -284,7 +286,7 @@ func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	x := int(p[2])<<2 | int(p[3]>>6)
 	y := int(p[3]&0x3f)<<4 | int(p[4]>>4)
 	s.mu.Lock()
-	if sess.warping || sess.dead {
+	if sess.warping || sess.dead || sess.sitting { // unit_can_move: not while sitting
 		s.mu.Unlock()
 		return nil
 	}
@@ -359,6 +361,7 @@ func (s *MapServer) changeMap(sess *mapSession, mapName string, x, y int) error 
 	}
 	sess.stand(x, y)
 	sess.warping = true
+	sess.sitting = false
 	sess.seen = nil // the client forgets every unit when it loads a map
 	sess.stopAttack()
 	s.Char.mu.Lock() // order s.mu -> Char.mu, as in idleUnit; Map is read under either
@@ -474,7 +477,12 @@ func (s *MapServer) idleUnit(sess *mapSession) []byte {
 	b[62] = c.Sex
 	copy(b[63:66], encodePosDir(x, y, 4))
 	b[66], b[67] = 5, 5
-	// 68 state: 0
+	switch { // 68 state: vd->dead_sit
+	case sess.dead:
+		b[68] = 1
+	case sess.sitting:
+		b[68] = 2
+	}
 	le.PutUint16(b[69:], c.BaseLevel)
 	// 71 font: 0
 	le.PutUint32(b[73:], uint32(c.MaxHP))

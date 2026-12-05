@@ -205,6 +205,7 @@ func (s *MapServer) damagePlayer(mb *mob, sess *mapSession, dmg int) {
 	if _, on := s.sessions[sess]; !on {
 		return
 	}
+	sess.sitting = false // pc_damage: a hit stands the player up
 	s.Char.mu.Lock()
 	c := sess.char
 	c.HP = max(c.HP-int64(dmg), 0)
@@ -221,7 +222,7 @@ func (s *MapServer) damagePlayer(mb *mob, sess *mapSession, dmg int) {
 // (death_penalty_type 1, 100/10000), unless it is a novice. Caller holds s.mu.
 // shortcut: no insurance items, zeny penalty or kill/death scripts.
 func (s *MapServer) playerDie(sess *mapSession) {
-	sess.dead = true
+	sess.dead, sess.sitting = true, false
 	x, y := sess.pos()
 	sess.stand(x, y)
 	sess.stopAttack()
