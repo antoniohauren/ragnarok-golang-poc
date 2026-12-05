@@ -23,6 +23,7 @@ var mapPacketLen = map[uint16]int{
 	0x0361: 5,  // CZ_CHANGE_DIRECTION2
 	0x0368: 6,  // CZ_REQNAME2
 	0x0437: 7,  // CZ_REQUEST_ACT2
+	0x0362: 6,  // CZ_ITEM_PICKUP2
 	0x0447: 2,  // CZ_BLOCKING_PLAY_CANCEL
 	0x018a: 4,  // CZ_REQ_DISCONNECT
 	0x00b2: 3,  // CZ_RESTART
@@ -43,12 +44,13 @@ type MapServer struct {
 	mu        sync.Mutex               // guards sessions, every session's walk and view fields, and the monsters
 	sessions  map[*mapSession]struct{} // sessions whose client finished loading the map
 	mobs      map[string][]*mob        // monsters by map, for maps that had a player
-	nextObjID uint32
+	items     map[uint32]*floorItem    // items on the ground, by object ID
+	nextObjID uint32                   // monster and floor item IDs
 }
 
 func NewMapServer(char *CharServer) *MapServer {
 	return &MapServer{Char: char, start: time.Now(), sessions: map[*mapSession]struct{}{},
-		mobs: map[string][]*mob{}, nextObjID: firstObjID}
+		mobs: map[string][]*mob{}, items: map[uint32]*floorItem{}, nextObjID: firstObjID}
 }
 
 func (s *MapServer) Serve(l net.Listener) error {
@@ -252,6 +254,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return s.reqName(sess, le.Uint32(p[2:]))
 	case 0x0437:
 		return s.requestAct(sess, le.Uint32(p[2:]), p[6])
+	case 0x0362:
+		return s.pickup(sess, le.Uint32(p[2:]))
 	case 0x018a:
 		return errors.New("client quit")
 	}

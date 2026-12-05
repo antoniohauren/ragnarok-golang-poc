@@ -161,23 +161,23 @@ func (s *MapServer) attack(sess *mapSession, seq int) {
 	amotion := time.Duration(st.amotion) * time.Millisecond
 	sess.attackableAt = now.Add(2 * amotion)
 	if dmg > 0 {
-		time.AfterFunc(amotion, func() { s.damageMob(mb, dmg) })
+		time.AfterFunc(amotion, func() { s.damageMob(sess, mb, dmg) })
 	}
 	if sess.attackContinue {
 		time.AfterFunc(2*amotion, func() { s.attack(sess, seq) })
 	}
 }
 
-// damageMob takes HP off a monster (status_damage); at 0 it dies (mob_dead): it vanishes for whoever sees it
-// and respawns after its spawn's delay.
-// shortcut: no exp or drops yet.
-func (s *MapServer) damageMob(mb *mob, dmg int) {
+// damageMob takes HP off a monster for src (status_damage); at 0 it dies (mob_dead): it vanishes for whoever
+// sees it, the attackers get exp and its drops fall, and it respawns after its spawn's delay.
+func (s *MapServer) damageMob(src *mapSession, mb *mob, dmg int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if mb.dead {
 		return
 	}
 	mb.HP -= dmg
+	mb.logDamage(src.char.ID, dmg+min(mb.HP, 0)) // overkill does not count
 	if mb.HP > 0 {
 		s.toViewers(mb, hpInfo(mb))
 		return
@@ -187,6 +187,11 @@ func (s *MapServer) damageMob(mb *mob, dmg int) {
 	for sess := range s.sessions {
 		delete(sess.seen, mb.ID)
 	}
+	mapName := mb.Spawn.Map
+	x, y := mb.pos()
+	s.giveExp(mb, mapName)
+	s.dropItems(mb, mapName, x, y)
+	mb.dmgLog = nil
 	delay := mb.Spawn.Delay1
 	if mb.Spawn.Delay2 > 0 {
 		delay += rng(mb.Spawn.Delay2)
