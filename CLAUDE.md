@@ -74,7 +74,8 @@ definidos para não pular os testes de integração.)
 ## 6. Fluxo de trabalho
 
 1. **Uma funcionalidade por branch**: `feat/<nome>` (ex.: `feat/skill-tree`), `fix/<nome>`, `docs/<nome>`,
-   criada a partir da `main` atualizada.
+   criada a partir da `main` atualizada. A próxima funcionalidade vem do [ROADMAP.md](ROADMAP.md) (primeiro item
+   não marcado), a não ser que o usuário peça outra; o mesmo PR marca o item e acrescenta o que ficou para depois.
 2. **Estudar** o rAthena (regra, dados, pacotes, config) antes de escrever código.
 3. **Implementar em passos pequenos**: a menor parte que já dá para testar no cliente
    (ex.: primeiro lista de skills + gastar pontos; usar skills fica para a próxima).
