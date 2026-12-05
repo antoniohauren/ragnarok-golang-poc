@@ -28,6 +28,7 @@ var mapPacketLen = map[uint16]int{
 	0x00bb: 5,  // CZ_STATUS_CHANGE
 	0x0998: 8,  // CZ_REQ_WEAR_EQUIP
 	0x00ab: 4,  // CZ_REQ_TAKEOFF_EQUIP
+	0x0439: 8,  // CZ_USE_ITEM2
 	0x00f3: -1, // CZ_REQUEST_CHAT
 	0x08c9: 2,  // CZ_REQ_SE_CASH_TAB_CODE (cash shop list, sent on map load by 2025 clients): ignored
 }
@@ -174,6 +175,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return s.equip(sess, int(le.Uint16(p[2:])), le.Uint32(p[4:]))
 	case 0x00ab:
 		return s.unequip(sess, int(le.Uint16(p[2:])))
+	case 0x0439:
+		return s.useItem(sess, int(le.Uint16(p[2:])))
 	case 0x00f3:
 		return s.chat(sess, p)
 	case 0x018a:
@@ -286,7 +289,8 @@ func (s *MapServer) idleUnit(sess *mapSession) []byte {
 	le.PutUint16(b[37:], uint16(look(c, eqpHeadTop)))
 	le.PutUint16(b[39:], uint16(look(c, eqpHeadMid)))
 	le.PutUint16(b[41:], c.HairColor)
-	// 43 bodypalette, 45 headDir, 47 robe, 49 guild, 53 emblem, 55 honor, 57 virtue, 61 pk: 0
+	le.PutUint16(b[47:], uint16(look(c, eqpGarment)))
+	// 43 bodypalette, 45 headDir, 49 guild, 53 emblem, 55 honor, 57 virtue, 61 pk: 0
 	b[62] = c.Sex
 	copy(b[63:66], encodePosDir(x, y, 4))
 	b[66], b[67] = 5, 5

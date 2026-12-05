@@ -119,29 +119,44 @@ func (s *SQLStore) LoadChars(accountID uint32) ([]*Character, error) {
 
 func clampStat(v uint16) byte { return byte(min(v, 255)) }
 
+// invColumns are the inventory columns Item models; invExtraColumns the rest, which are kept as read (Item.extra).
+const invColumns = "`nameid`, `amount`, `equip`, `identify`, `refine`, `card0`, `card1`, `card2`, `card3`"
+
+var invExtraColumns = []string{"attribute",
+	"option_id0", "option_val0", "option_parm0", "option_id1", "option_val1", "option_parm1",
+	"option_id2", "option_val2", "option_parm2", "option_id3", "option_val3", "option_parm3",
+	"option_id4", "option_val4", "option_parm4",
+	"expire_time", "favorite", "bound", "unique_id", "equip_switch", "enchantgrade"}
+
+func quoteColumns(cols []string) string {
+	return "`" + strings.Join(cols, "`, `") + "`"
+}
+
 // loadItems reads the inventory rows this server can show; rows for items outside itemDB stay in the table untouched.
-// shortcut: one Item per unit of amount, since every known item is equipment (amount 1).
 func (s *SQLStore) loadItems(charID uint32) ([]Item, error) {
-	rows, err := s.db.Query("SELECT `nameid`, `amount`, `equip` FROM `inventory` WHERE `char_id` = ? ORDER BY `id`", charID)
+	rows, err := s.db.Query("SELECT "+invColumns+", "+quoteColumns(invExtraColumns)+
+		" FROM `inventory` WHERE `char_id` = ? ORDER BY `id`", charID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []Item
+	extra := make([]string, len(invExtraColumns))
 	for rows.Next() {
 		var it Item
-		var amount int
-		if err := rows.Scan(&it.ID, &amount, &it.Equip); err != nil {
+		dest := []any{&it.ID, &it.Amount, &it.Equip, &it.Identify, &it.Refine, &it.Cards[0], &it.Cards[1], &it.Cards[2], &it.Cards[3]}
+		for i := range extra {
+			dest = append(dest, &extra[i])
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		if _, ok := itemDB[it.ID]; !ok {
+		if _, ok := itemDB[it.ID]; !ok || len(items) >= maxInventory {
 			continue
 		}
-		for range max(amount, 1) {
-			if len(items) < maxInventory {
-				items = append(items, it)
-			}
-		}
+		it.Amount = max(it.Amount, 1)
+		it.extra = strings.Join(extra, ",")
+		items = append(items, it)
 	}
 	return items, rows.Err()
 }
@@ -182,33 +197,64 @@ func (s *SQLStore) SaveChar(c *Character) error {
 	_, err := s.db.Exec("UPDATE `char` SET `base_level` = ?, `job_level` = ?, `zeny` = ?, "+
 		"`str` = ?, `agi` = ?, `vit` = ?, `int` = ?, `dex` = ?, `luk` = ?, `hp` = ?, `max_hp` = ?, `sp` = ?, `max_sp` = ?, "+
 		"`status_point` = ?, `last_map` = ?, `last_x` = ?, `last_y` = ?, `delete_date` = ?, "+
-		"`weapon` = ?, `shield` = ?, `head_top` = ?, `head_mid` = ?, `head_bottom` = ? WHERE `char_id` = ?",
+		"`weapon` = ?, `shield` = ?, `head_top` = ?, `head_mid` = ?, `head_bottom` = ?, `robe` = ? WHERE `char_id` = ?",
 		c.BaseLevel, c.JobLevel, c.Zeny, c.Str, c.Agi, c.Vit, c.Int, c.Dex, c.Luk, c.HP, c.MaxHP, c.SP, c.MaxSP,
 		c.StatusPoint, c.Map, c.X, c.Y, c.DeleteDate,
-		look(c, eqpHandR), look(c, eqpHandL), look(c, eqpHeadTop), look(c, eqpHeadMid), look(c, eqpHeadLow), c.ID)
+		look(c, eqpHandR), look(c, eqpHandL), look(c, eqpHeadTop), look(c, eqpHeadMid), look(c, eqpHeadLow), look(c, eqpGarment), c.ID)
 	if err != nil {
 		return err
 	}
 	return s.saveItems(c)
 }
 
-// saveItems replaces only the rows of items in itemDB, so items written by rathena that this server does not know survive.
+// saveItems replaces the char's rows of items in itemDB, so items written by rathena that this server does not know survive.
+// shortcut: inventory is MyISAM, so the transaction does not make this atomic; rathena avoids the issue by being the only writer.
 func (s *SQLStore) saveItems(c *Character) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	ids := make([]string, 0, len(itemDB))
-	for id := range itemDB {
-		ids = append(ids, fmt.Sprint(id))
-	}
-	if _, err := tx.Exec("DELETE FROM `inventory` WHERE `char_id` = ? AND `nameid` IN ("+strings.Join(ids, ",")+")", c.ID); err != nil {
+	rows, err := tx.Query("SELECT `id`, `nameid` FROM `inventory` WHERE `char_id` = ?", c.ID)
+	if err != nil {
 		return err
 	}
+	var stale []string
+	for rows.Next() {
+		var rowID, nameid uint32
+		if err := rows.Scan(&rowID, &nameid); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, known := itemDB[nameid]; known {
+			stale = append(stale, fmt.Sprint(rowID))
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(stale) > 0 {
+		if _, err := tx.Exec("DELETE FROM `inventory` WHERE `id` IN (" + strings.Join(stale, ",") + ")"); err != nil {
+			return err
+		}
+	}
+	insertBase := "INSERT INTO `inventory` (`char_id`, " + invColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	insertFull := "INSERT INTO `inventory` (`char_id`, " + invColumns + ", " + quoteColumns(invExtraColumns) + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
+		strings.Repeat(", ?", len(invExtraColumns)) + ")"
 	for _, it := range c.Items {
-		if _, err := tx.Exec("INSERT INTO `inventory` (`char_id`, `nameid`, `amount`, `equip`, `identify`) VALUES (?, ?, 1, ?, 1)",
-			c.ID, it.ID, it.Equip); err != nil {
+		if it.ID == 0 { // empty slot
+			continue
+		}
+		args :=[]any{c.ID, it.ID, max(it.Amount, 1), it.Equip, it.Identify, it.Refine, it.Cards[0], it.Cards[1], it.Cards[2], it.Cards[3]}
+		query := insertBase
+		if extra := strings.Split(it.extra, ","); it.extra != "" && len(extra) == len(invExtraColumns) {
+			for _, v := range extra {
+				args = append(args, v)
+			}
+			query = insertFull
+		}
+		if _, err := tx.Exec(query, args...); err != nil {
 			return err
 		}
 	}

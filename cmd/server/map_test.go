@@ -2,6 +2,7 @@ package main
 
 import (
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -228,6 +229,33 @@ func TestStatusUpMaxHPSP(t *testing.T) {
 	}
 }
 
+func TestInventorySlots(t *testing.T) {
+	c := &Character{}
+	addItem(c, 1201, 2)
+	addItem(c, 501, 1)
+	removeItem(c, 0, 1) // the first knife leaves a hole; the others keep their index
+	if len(c.Items) != 3 || c.Items[0].ID != 0 || c.Items[1].ID != 1201 || c.Items[2].ID != 501 {
+		t.Fatalf("after removing slot 0: %+v", c.Items)
+	}
+	if inv := inventoryPackets(c); len(inv) != 6+5+34+5+68+4 || le.Uint16(inv[6+5:]) != 4 || le.Uint16(inv[6+39+5:]) != 3 {
+		t.Fatalf("inventory with a hole % x", inv)
+	}
+	if out, n := addItem(c, 1207, 1); n != 1 || c.Items[0].ID != 1207 || le.Uint16(out[2:]) != 2 {
+		t.Fatalf("hole not reused: %+v", c.Items)
+	}
+	removeItem(c, 2, 1) // emptying the last slot shrinks the list
+	if len(c.Items) != 2 {
+		t.Fatalf("after removing the last: %+v", c.Items)
+	}
+	c.Items = make([]Item, maxInventory)
+	for i := range c.Items {
+		c.Items[i] = newItem(1201, 1)
+	}
+	if _, n := addItem(c, 501, 1); n != 0 {
+		t.Fatal("added to a full inventory")
+	}
+}
+
 func TestItemsAndCommands(t *testing.T) {
 	c := &Character{Name: "Hero", Str: 1, Agi: 1, Vit: 1, Int: 1, Dex: 1, Luk: 1, BaseLevel: 1, HP: 40, MaxHP: 40, SP: 11, MaxSP: 11}
 	srv, cli := net.Pipe()
@@ -258,13 +286,43 @@ func TestItemsAndCommands(t *testing.T) {
 	if got := readChat(); got != "Got 2 x Dagger." {
 		t.Fatalf("reply %q", got)
 	}
-	if inv := inventoryPackets(c); len(inv) != 6+5+2*68+4 || le.Uint16(inv[6:]) != 0xb39 {
+	// potions stack: a second @item adds to the same entry
+	go s.chat(sess, chat("@item Red_Potion 3"))
+	if b := read(t, cli, 70); le.Uint16(b[2:]) != 4 || le.Uint16(b[4:]) != 3 || le.Uint32(b[6:]) != 501 || b[32] != itHealing {
+		t.Fatalf("potion pickup % x", b)
+	}
+	read(t, cli, 8)
+	readChat()
+	go s.chat(sess, chat("@item 501 2"))
+	if b := read(t, cli, 70); le.Uint16(b[2:]) != 4 || le.Uint16(b[4:]) != 2 {
+		t.Fatalf("stacked pickup % x", b)
+	}
+	if w := read(t, cli, 8); le.Uint32(w[4:]) != 2*600+5*70 {
+		t.Fatalf("weight % x", w)
+	}
+	if got := readChat(); got != "Got 2 x Red Potion." || len(c.Items) != 3 || c.Items[2].Amount != 5 {
+		t.Fatalf("reply %q items %+v", got, c.Items)
+	}
+	go s.chat(sess, chat("@item Nonexistent"))
+	if got := readChat(); !strings.HasPrefix(got, "Usage: @item") {
+		t.Fatalf("unknown item reply %q", got)
+	}
+	inv := inventoryPackets(c)
+	if len(inv) != 6+5+34+5+2*68+4 || le.Uint16(inv[6:]) != 0xb09 || le.Uint16(inv[8:]) != 5+34 || le.Uint16(inv[6+39:]) != 0xb39 {
 		t.Fatalf("inventory % x", inv[:12])
 	}
+	if p := inv[6+5:]; le.Uint16(p) != 4 || le.Uint32(p[2:]) != 501 || le.Uint16(p[7:]) != 5 || p[33] != 1 {
+		t.Fatalf("potion entry % x", p[:34])
+	}
 
+	go s.equip(sess, 2, eqpHandR) // Dagger needs base level 12
+	if b := read(t, cli, 11); le.Uint16(b) != 0x999 || b[10] != 1 {
+		t.Fatalf("level check % x", b)
+	}
+	c.BaseLevel = 12
 	baseAtk := le.Uint16(zcStatus(c)[16:])
 	go s.equip(sess, 2, eqpHandR)
-	if b := read(t, cli, 11); le.Uint16(b) != 0x999 || b[10] != 0 || le.Uint32(b[4:]) != eqpHandR || le.Uint16(b[8:]) != 1 {
+	if b := read(t, cli, 11); le.Uint16(b) != 0x999 || b[10] != 0 || le.Uint32(b[4:]) != eqpHandR || le.Uint16(b[8:]) != 0 {
 		t.Fatalf("equip ack % x", b)
 	}
 	if st := read(t, cli, 44); le.Uint16(st[16:]) != baseAtk || le.Uint16(st[18:]) != 73 {
@@ -285,12 +343,28 @@ func TestItemsAndCommands(t *testing.T) {
 	if b := read(t, cli, 15); le.Uint32(b[7:]) != 0 {
 		t.Fatalf("bare hand sprite % x", b)
 	}
+	c.BaseLevel = 1
 
 	go s.chat(sess, chat("@damage 30"))
 	if b := read(t, cli, 8); le.Uint32(b[4:]) != 10 {
 		t.Fatalf("hp after damage % x", b)
 	}
 	readChat()
+	go s.useItem(sess, 4) // Red Potion: 45-65 HP, +2% for VIT 1
+	if b := read(t, cli, 15); le.Uint16(b) != 0x1c8 || le.Uint16(b[2:]) != 4 || le.Uint32(b[4:]) != 501 || le.Uint16(b[12:]) != 4 || b[14] != 1 {
+		t.Fatalf("use ack % x", b)
+	}
+	if b := read(t, cli, 8); le.Uint16(b[2:]) != spHP || le.Uint32(b[4:]) != 40 { // 10 + at least 45, capped at max HP
+		t.Fatalf("hp after potion % x", b)
+	}
+	if w := read(t, cli, 8); le.Uint32(w[4:]) != 2*600+4*70 {
+		t.Fatalf("weight after potion % x", w)
+	}
+	go s.useItem(sess, 2) // a Dagger cannot be used
+	if b := read(t, cli, 15); le.Uint16(b) != 0x1c8 || b[14] != 0 || c.Items[0].Amount != 1 {
+		t.Fatalf("dagger use % x", b)
+	}
+	c.HP = 10
 	go s.chat(sess, chat("@heal"))
 	if b := read(t, cli, 16); le.Uint32(b[4:]) != 40 {
 		t.Fatalf("hp after heal % x", b)

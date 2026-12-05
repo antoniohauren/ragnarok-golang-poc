@@ -2,53 +2,28 @@ package main
 
 import "encoding/binary"
 
-// Equip location bits, rathena pc.hpp enum equip_pos.
 const (
-	eqpHeadLow = 0x0001
-	eqpHandR   = 0x0002
-	eqpGarment = 0x0004
-	eqpArmor   = 0x0010
-	eqpHandL   = 0x0020
-	eqpShoes   = 0x0040
-	eqpHeadTop = 0x0100
-	eqpHeadMid = 0x0200
+	maxInventory = 100   // rathena MAX_INVENTORY: entries, a stack counts once
+	maxAmount    = 30000 // rathena MAX_AMOUNT per stack
 )
 
-// Client item types (rathena itemdb.hpp item_types as sent by clif itemtype()).
-const (
-	itArmor  = 4
-	itWeapon = 5
-)
-
-type itemDef struct {
-	Name     string
-	Type     byte
-	Loc      uint32 // where it can be worn
-	Look     uint16 // weapon subtype or headgear/shield view id
-	Atk, Def int
-	Weight   int // tenths, like maxWeight
-}
-
-// itemDB holds a few novice items, values from rathena db/re/item_db_equip.yml.
-// shortcut: hardcoded equipment only (no cards, refine, consumables); load the yml when more items are needed.
-var itemDB = map[uint32]itemDef{
-	1201: {"Knife", itWeapon, eqpHandR, 1, 17, 0, 400},
-	1207: {"Main Gauche", itWeapon, eqpHandR, 1, 43, 0, 600},
-	1213: {"Dagger", itWeapon, eqpHandR, 1, 73, 0, 600},
-	1101: {"Sword", itWeapon, eqpHandR, 2, 25, 0, 500},
-	2101: {"Guard", itArmor, eqpHandL, 1, 0, 20, 300},
-	2220: {"Hat", itArmor, eqpHeadTop, 16, 0, 2, 200},
-	2301: {"Cotton Shirt", itArmor, eqpArmor, 0, 0, 10, 100},
-	2401: {"Sandals", itArmor, eqpShoes, 0, 0, 5, 200},
-	2501: {"Hood", itArmor, eqpGarment, 0, 0, 4, 200},
-}
-
-const maxInventory = 100
-
-// Item is one inventory entry; its client index is its slice index + 2.
+// Item is one inventory entry; its client index is its slice index + 2. Like rathena's inventory array, an entry
+// whose ID is 0 is an empty slot, so removing an item does not move the ones after it.
 type Item struct {
-	ID    uint32
-	Equip uint32 // location it is worn at, 0 = not worn
+	ID       uint32
+	Amount   int    // stack size; 1 for equipment
+	Equip    uint32 // location it is worn at, 0 = not worn
+	Refine   byte
+	Cards    [4]uint32
+	Identify byte
+	// extra holds the inventory columns this server does not use (invExtraColumns), comma-joined as read,
+	// so a save writes back what rathena stored; empty for items made here.
+	extra string
+}
+
+// newItem is a fresh, identified item as rathena's @item makes it.
+func newItem(id uint32, amount int) Item {
+	return Item{ID: id, Amount: amount, Identify: 1}
 }
 
 // equipBonus sums ATK and DEF of worn items.
@@ -65,68 +40,225 @@ func equipBonus(c *Character) (atk, def int) {
 func weight(c *Character) int32 {
 	w := 0
 	for _, it := range c.Items {
-		w += itemDB[it.ID].Weight
+		w += itemDB[it.ID].Weight * max(it.Amount, 1)
 	}
 	return int32(w)
 }
 
-// look is the sprite value of what is worn at loc, like rathena update_look:
-// weapons go by item ID (none in itemDB has a view id), shields and headgear by view id.
+// look is the sprite value of what is worn at loc, like rathena update_look and clif_get_weapon_view:
+// weapons show their view id or else their item ID; shields and headgear their view id.
 func look(c *Character, loc uint32) uint32 {
 	for _, it := range c.Items {
 		if it.Equip&loc != 0 {
-			if itemDB[it.ID].Type == itWeapon {
+			def := itemDB[it.ID]
+			if def.clientType() == itWeapon && def.View == 0 {
 				return it.ID
 			}
-			return uint32(itemDB[it.ID].Look)
+			return uint32(def.View)
 		}
 	}
 	return 0
 }
 
-// inventoryPackets is clif_inventorylist: ZC_INVENTORY_START, ZC_EQUIPMENT_ITEMLIST (0xb39), ZC_INVENTORY_END.
+// spriteNumber is the view id sent with equipment in item packets, only for locations that have a sprite.
+func spriteNumber(def itemDef) uint16 {
+	if def.Loc&eqpVisible != 0 {
+		return def.View
+	}
+	return 0
+}
+
+func putCards(b []byte, it Item) {
+	for k, card := range it.Cards {
+		binary.LittleEndian.PutUint32(b[4*k:], card)
+	}
+}
+
+// inventoryPackets is clif_inventorylist: ZC_INVENTORY_START, ZC_INVENTORY_ITEMLIST_NORMAL_V5 (0xb09) for stackable
+// items, ZC_INVENTORY_ITEMLIST_EQUIP_V6 (0xb39) for equipment, ZC_INVENTORY_END.
 func inventoryPackets(c *Character) []byte {
 	le := binary.LittleEndian
 	out := []byte{0x08, 0x0b, 6, 0, 0, 0} // start: len 6, invType 0, empty name
-	if len(c.Items) > 0 {
-		list := make([]byte, 5, 5+68*len(c.Items))
-		le.PutUint16(list, 0x0b39)
-		for i, it := range c.Items {
-			def := itemDB[it.ID]
-			e := make([]byte, 68) // EQUIPITEM_INFO
+	normal := []byte{0x09, 0x0b, 0, 0, 0} // invType 0
+	equip := []byte{0x39, 0x0b, 0, 0, 0}
+	for i, it := range c.Items {
+		if it.ID == 0 {
+			continue
+		}
+		def := itemDB[it.ID]
+		if def.stackable() {
+			e := make([]byte, 34) // NORMALITEM_INFO
 			le.PutUint16(e, uint16(i+2))
 			le.PutUint32(e[2:], it.ID)
-			e[6] = def.Type
-			le.PutUint32(e[7:], def.Loc)
-			le.PutUint32(e[11:], it.Equip)
-			// 15 cards, 31 expire, 35 bind: 0
-			le.PutUint16(e[37:], def.Look)
-			// 39 option count + options, 65 refine, 66 grade: 0
-			e[67] = 1 // identified
-			list = append(list, e...)
+			e[6] = def.clientType()
+			le.PutUint16(e[7:], uint16(it.Amount))
+			le.PutUint32(e[9:], def.Loc) // WearState carries where it can go, e.g. arrows
+			putCards(e[13:], it)
+			// 29 expire: 0
+			e[33] = it.Identify & 1
+			normal = append(normal, e...)
+			continue
 		}
-		le.PutUint16(list[2:], uint16(len(list)))
-		out = append(out, list...)
+		e := make([]byte, 68) // EQUIPITEM_INFO
+		le.PutUint16(e, uint16(i+2))
+		le.PutUint32(e[2:], it.ID)
+		e[6] = def.clientType()
+		le.PutUint32(e[7:], def.Loc)
+		le.PutUint32(e[11:], it.Equip)
+		putCards(e[15:], it)
+		// 31 expire, 35 bind: 0
+		le.PutUint16(e[37:], spriteNumber(def))
+		// 39 option count + options: 0
+		e[65] = it.Refine
+		// 66 grade: 0
+		e[67] = it.Identify & 1
+		equip = append(equip, e...)
+	}
+	for _, list := range [][]byte{normal, equip} {
+		if len(list) > 5 {
+			le.PutUint16(list[2:], uint16(len(list)))
+			out = append(out, list...)
+		}
 	}
 	return append(out, 0x0b, 0x0b, 0, 0) // end: invType 0, flag 0
 }
 
-// pickupAck is ZC_ITEM_PICKUP_ACK (0xb41) telling the client item i was added.
-func pickupAck(c *Character, i int) []byte {
+// pickupAck is ZC_ITEM_PICKUP_ACK_V7 (0xb41) telling the client amount of item i were added.
+func pickupAck(c *Character, i, amount int) []byte {
 	le := binary.LittleEndian
 	it, def := c.Items[i], itemDB[c.Items[i].ID]
 	b := make([]byte, 70)
 	le.PutUint16(b, 0x0b41)
 	le.PutUint16(b[2:], uint16(i+2))
-	le.PutUint16(b[4:], 1)
+	le.PutUint16(b[4:], uint16(amount))
 	le.PutUint32(b[6:], it.ID)
-	b[10] = 1 // identified
-	// 11 damaged, 12 cards: 0
+	b[10] = it.Identify & 1
+	// 11 damaged: 0
+	putCards(b[12:], it)
 	le.PutUint32(b[28:], def.Loc)
-	b[32] = def.Type
+	b[32] = def.clientType()
 	// 33 result 0 = ok, 34 expire, 38 bind, 40 options, 65 favorite: 0
-	le.PutUint16(b[66:], def.Look)
+	le.PutUint16(b[66:], def.View)
+	b[68] = it.Refine
+	// 69 grade: 0
 	return b
+}
+
+// addItem puts amount of id in c's inventory like pc_additem: stackable items join an existing stack,
+// equipment takes one entry each. It returns the pickup packets and how many were added.
+// shortcut: no weight limit yet.
+func addItem(c *Character, id uint32, amount int) (out []byte, added int) {
+	if itemDB[id].stackable() {
+		for i := range c.Items {
+			it := &c.Items[i]
+			if it.ID == id && it.Equip == 0 && it.Cards == [4]uint32{} {
+				n := min(amount, maxAmount-it.Amount)
+				if n <= 0 {
+					return nil, 0
+				}
+				it.Amount += n
+				return pickupAck(c, i, n), n
+			}
+		}
+		i := freeSlot(c)
+		if i < 0 {
+			return nil, 0
+		}
+		n := min(amount, maxAmount)
+		c.Items[i] = newItem(id, n)
+		return pickupAck(c, i, n), n
+	}
+	for added < amount {
+		i := freeSlot(c)
+		if i < 0 {
+			break
+		}
+		c.Items[i] = newItem(id, 1)
+		out = append(out, pickupAck(c, i, 1)...)
+		added++
+	}
+	return out, added
+}
+
+// freeSlot returns the first empty inventory slot, growing c.Items if needed, or -1 when the inventory is full.
+func freeSlot(c *Character) int {
+	for i, it := range c.Items {
+		if it.ID == 0 {
+			return i
+		}
+	}
+	if len(c.Items) >= maxInventory {
+		return -1
+	}
+	c.Items = append(c.Items, Item{})
+	return len(c.Items) - 1
+}
+
+// removeItem takes amount of item i away like pc_delitem, emptying the slot when none are left.
+func removeItem(c *Character, i, amount int) {
+	c.Items[i].Amount -= amount
+	if c.Items[i].Amount <= 0 {
+		c.Items[i] = Item{}
+		for len(c.Items) > 0 && c.Items[len(c.Items)-1].ID == 0 {
+			c.Items = c.Items[:len(c.Items)-1]
+		}
+	}
+}
+
+// useItemAck is ZC_USE_ITEM_ACK2 (0x1c8): amount is what is left of item i.
+func useItemAck(c *Character, i int, id uint32, amount int, ok bool) []byte {
+	b := make([]byte, 15)
+	binary.LittleEndian.PutUint16(b, 0x01c8)
+	binary.LittleEndian.PutUint16(b[2:], uint16(i+2))
+	binary.LittleEndian.PutUint32(b[4:], id)
+	binary.LittleEndian.PutUint32(b[8:], c.AccountID)
+	binary.LittleEndian.PutUint16(b[12:], uint16(amount))
+	if ok {
+		b[14] = 1
+	}
+	return b
+}
+
+// useItem handles CZ_USE_ITEM2 like pc_useitem: consumes one and runs its effect.
+// shortcut: only items whose script is a plain itemheal work (potions, herbs, fruits); others are refused,
+// and there is no item use delay (battle_config item_use_interval) yet.
+func (s *MapServer) useItem(sess *mapSession, idx int) error {
+	s.Char.mu.Lock()
+	c := sess.char
+	i := idx - 2
+	var it Item
+	if i >= 0 && i < len(c.Items) {
+		it = c.Items[i]
+	}
+	def := itemDB[it.ID]
+	if it.ID == 0 || it.Amount <= 0 || !def.Heal.On || c.HP <= 0 {
+		s.Char.mu.Unlock()
+		_, err := sess.conn.Write(useItemAck(c, i, it.ID, 0, false))
+		return err
+	}
+	ack := useItemAck(c, i, it.ID, it.Amount-1, true)
+	removeItem(c, i, 1)
+	out := append([]byte(nil), ack...)
+	hp, sp := def.Heal.roll()
+	hp, sp = itemHealBonus(c, hp, sp)
+	if hp > 0 && c.HP < c.MaxHP {
+		c.HP = min(c.HP+int64(hp), c.MaxHP)
+		out = append(out, parChange(spHP, int32(c.HP))...)
+	}
+	if sp > 0 && c.SP < c.MaxSP {
+		c.SP = min(c.SP+int64(sp), c.MaxSP)
+		out = append(out, parChange(spSP, int32(c.SP))...)
+	}
+	out = append(out, parChange(spWeight, weight(c))...)
+	s.Char.mu.Unlock()
+	_, err := sess.conn.Write(out)
+	s.broadcast(sess, ack) // others see the potion effect
+	return err
+}
+
+// itemHealBonus is pc_itemheal without skills and item bonuses: VIT and INT add 2% each to HP and SP healing.
+func itemHealBonus(c *Character, hp, sp int) (int, int) {
+	return hp * (100 + 2*int(c.Vit)) / 100, sp * (100 + 2*int(c.Int)) / 100
 }
 
 // spriteChange is ZC_SPRITE_CHANGE2 (0x1d7, 15 bytes: val/val2 are uint32 since 2018) for whatever loc touches; nil if it has no sprite.
@@ -142,6 +274,8 @@ func spriteChange(c *Character, loc uint32) []byte {
 		typ, val = 4, look(c, eqpHeadTop)
 	case loc&eqpHeadMid != 0:
 		typ, val = 5, look(c, eqpHeadMid)
+	case loc&eqpGarment != 0:
+		typ, val = 12, look(c, eqpGarment) // LOOK_ROBE
 	default:
 		return nil
 	}
@@ -167,6 +301,7 @@ func takeoffAck(idx int, loc uint32, ok bool) []byte {
 }
 
 // equip handles CZ_REQ_WEAR_EQUIP: wears item idx, taking off whatever sits at the same location.
+// shortcut: checks only the location and EquipLevelMin; rathena also checks job, gender and more (pc_isequip).
 func (s *MapServer) equip(sess *mapSession, idx int, want uint32) error {
 	le := binary.LittleEndian
 	s.Char.mu.Lock()
@@ -176,10 +311,14 @@ func (s *MapServer) equip(sess *mapSession, idx int, want uint32) error {
 	le.PutUint16(ack[2:], uint16(idx))
 	var out, sprite []byte
 	i := idx - 2
-	if i < 0 || i >= len(c.Items) || itemDB[c.Items[i].ID].Loc&want == 0 {
+	switch {
+	case i < 0 || i >= len(c.Items) || itemDB[c.Items[i].ID].Loc&want == 0:
 		ack[10] = 2 // ITEM_EQUIP_ACK_FAIL
 		out = ack
-	} else {
+	case int(c.BaseLevel) < itemDB[c.Items[i].ID].EquipLevel:
+		ack[10] = 1 // ITEM_EQUIP_ACK_FAILLEVEL
+		out = ack
+	default:
 		def := itemDB[c.Items[i].ID]
 		pos := def.Loc & want
 		for j := range c.Items {
@@ -190,7 +329,7 @@ func (s *MapServer) equip(sess *mapSession, idx int, want uint32) error {
 		}
 		c.Items[i].Equip = pos
 		le.PutUint32(ack[4:], pos)
-		le.PutUint16(ack[8:], def.Look)
+		le.PutUint16(ack[8:], spriteNumber(def))
 		out = append(out, ack...)
 		out = append(out, zcStatus(c)...)
 		sprite = spriteChange(c, pos)
