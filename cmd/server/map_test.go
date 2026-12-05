@@ -42,7 +42,7 @@ func TestMapEnter(t *testing.T) {
 		t.Fatalf("pos % x want % x", b[6:9], got)
 	}
 	m.Write([]byte{0x7d, 0x00, 0x60, 0x03, 1, 2, 3, 4}) // loaded + ping
-	st := read(t, m, 328)
+	st := read(t, m, 332)
 	if le.Uint16(st) != 0xbd || le.Uint16(st[44:]) != 0x141 {
 		t.Fatalf("status: % x", st[:6])
 	}
@@ -121,11 +121,11 @@ func TestStatusPackets(t *testing.T) {
 	c := &Character{Str: 1, Agi: 1, Vit: 1, Int: 1, Dex: 1, Luk: 1, BaseLevel: 1, JobLevel: 1,
 		HP: 40, MaxHP: 40, SP: 11, MaxSP: 11, StatusPoint: 48}
 	b := statusPackets(c)
-	if len(b) != 328 || le.Uint16(b[2:]) != 48 || b[4] != 1 || b[5] != 2 {
+	if len(b) != 332 || le.Uint16(b[2:]) != 48 || b[4] != 1 || b[5] != 2 {
 		t.Fatalf("zc_status: % x", b[:16])
 	}
 	// walk every packet by its known length and pick out HP / MaxWeight
-	lens := map[uint16]int{0xbd: 44, 0x141: 14, 0xb0: 8, 0xb1: 8, 0xacb: 12}
+	lens := map[uint16]int{0xbd: 44, 0x141: 14, 0xb0: 8, 0xb1: 8, 0xacb: 12, 0x13a: 4}
 	got := map[uint16]int32{}
 	for i := 0; i < len(b); {
 		cmd := le.Uint16(b[i:])
@@ -331,8 +331,10 @@ func TestItemsAndCommands(t *testing.T) {
 		t.Fatalf("equip ack % x", b)
 	}
 	if st := read(t, cli, 44); le.Uint16(st[16:]) != baseAtk+73 || le.Uint16(st[18:]) != 0 { // pre-re: weapon ATK joins the left side
-
 		t.Fatalf("dagger atk: status %d equip %d", le.Uint16(st[16:]), le.Uint16(st[18:]))
+	}
+	if b := read(t, cli, 4); le.Uint16(b) != 0x13a || le.Uint16(b[2:]) != 1 {
+		t.Fatalf("attack range % x", b)
 	}
 	if b := read(t, cli, 15); le.Uint16(b) != 0x1d7 || b[6] != 2 || le.Uint32(b[7:]) != 1213 {
 		t.Fatalf("sprite % x", b)
@@ -341,9 +343,9 @@ func TestItemsAndCommands(t *testing.T) {
 	if b := read(t, cli, 9); le.Uint16(b) != 0x99a || le.Uint16(b[2:]) != 2 {
 		t.Fatalf("swap takeoff % x", b)
 	}
-	read(t, cli, 11+44+15)
+	read(t, cli, 11+44+4+15)
 	go s.unequip(sess, 3)
-	if b := read(t, cli, 9+44); le.Uint16(b) != 0x99a || b[8] != 0 || le.Uint16(b[9+18:]) != 0 {
+	if b := read(t, cli, 9+44+4); le.Uint16(b) != 0x99a || b[8] != 0 || le.Uint16(b[9+18:]) != 0 || le.Uint16(b[9+44:]) != 0x13a {
 		t.Fatalf("unequip % x", b)
 	}
 	if b := read(t, cli, 15); le.Uint32(b[7:]) != 0 {

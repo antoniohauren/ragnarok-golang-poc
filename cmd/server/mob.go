@@ -14,7 +14,9 @@ type mob struct {
 	Spawn *mobSpawn
 	HP    int
 	walker
-	nextWalk time.Time // next random walk; zero until a player first sees it
+	nextWalk  time.Time // next random walk; zero until a player first sees it
+	dead      bool
+	respawnAt time.Time
 }
 
 func (mb *mob) def() *mobDef { return mobDB[mb.Spawn.MobID] }
@@ -105,8 +107,13 @@ func mobUnit(mb *mob) []byte {
 	x, y := mb.pos()
 	copy(b[63:66], encodePosDir(x, y, 0))
 	le.PutUint16(b[69:], uint16(mb.level()))
-	le.PutUint32(b[73:], uint32(d.HP)) // battle_config monster_hp_bars_info
-	le.PutUint32(b[77:], uint32(mb.HP))
+	// battle_config monster_hp_bars_info: the bar shows once the monster is hurt; -1 hides it
+	maxHP, hp := int32(-1), int32(-1)
+	if mb.HP < d.HP {
+		maxHP, hp = int32(d.HP), int32(mb.HP)
+	}
+	le.PutUint32(b[73:], uint32(maxHP))
+	le.PutUint32(b[77:], uint32(hp))
 	switch { // get_bosstype
 	case d.MVP:
 		b[81] = 2
@@ -119,7 +126,7 @@ func mobUnit(mb *mob) []byte {
 
 // viewPackets brings what sess sees up to date: monsters that came within areaSize of it appear, those that
 // left vanish (CLR_OUTSIGHT). Caller holds s.mu.
-// shortcut: checked on a timer (ViewLoop) rather than on every step, so units show up to one tick late.
+// shortcut: checked on a timer (UnitLoop) rather than on every step, so units show up to one tick late.
 func (s *MapServer) viewPackets(sess *mapSession) []byte {
 	if sess.warping {
 		return nil
@@ -131,7 +138,7 @@ func (s *MapServer) viewPackets(sess *mapSession) []byte {
 	var out []byte
 	for _, mb := range s.mobs[sess.char.Map] {
 		mx, my := mb.pos()
-		in := abs(mx-x) <= areaSize && abs(my-y) <= areaSize
+		in := !mb.dead && abs(mx-x) <= areaSize && abs(my-y) <= areaSize
 		switch {
 		case in && !sess.seen[mb.ID]:
 			out = append(out, mobUnit(mb)...)
@@ -151,6 +158,9 @@ func (s *MapServer) viewPackets(sess *mapSession) []byte {
 func (s *MapServer) UnitLoop(interval time.Duration) {
 	for now := range time.Tick(interval) {
 		s.mu.Lock()
+		for name := range s.mobs {
+			s.respawn(name, now)
+		}
 		s.mobAI(now)
 		for sess := range s.sessions {
 			if b := s.viewPackets(sess); len(b) > 0 {
@@ -268,7 +278,7 @@ func (s *MapServer) reqName(sess *mapSession, id uint32) error {
 		le.PutUint32(out[2:], id)
 		copy(out[10:33], name)
 	}
-	if mb := s.mobAt(mapName, id); mb != nil {
+	if mb := s.mobAt(mapName, id); mb != nil && !mb.dead {
 		npcName(mb.Spawn.displayName())
 	}
 	for _, w := range warps[mapName] {

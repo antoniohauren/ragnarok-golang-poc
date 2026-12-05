@@ -123,6 +123,11 @@ type mapSession struct {
 	walkID  int             // bumped by each walk and map change, so stale warp timers do nothing
 	warping bool            // between a map change and the client's CZ_NOTIFY_ACTORINIT
 	seen    map[uint32]bool // monsters the client has been shown on this map
+	// attack state, guarded by MapServer.mu
+	attackTarget   uint32
+	attackContinue bool      // keep attacking (CZ_REQUEST_ACT2 action 7)
+	attackableAt   time.Time // end of the last attack's delay
+	attackSeq      int       // bumped by each attack request or cancel, so stale attack timers do nothing
 }
 
 // walker is a unit's current walk, guarded by MapServer.mu: the client finds the same path and animates it,
@@ -245,6 +250,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return s.chat(sess, p)
 	case 0x0368:
 		return s.reqName(sess, le.Uint32(p[2:]))
+	case 0x0437:
+		return s.requestAct(sess, le.Uint32(p[2:]), p[6])
 	case 0x018a:
 		return errors.New("client quit")
 	}
@@ -276,6 +283,7 @@ func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	sess.walkTo(path)
 	sess.toX, sess.toY = x, y // the client's target, even when the path is empty
 	sess.walkID++
+	sess.stopAttack() // walking away ends the attack
 	move := s.movePacket(sess)
 	// the first warp cell on the path ends the walk there (npc_touch_area on each step)
 	for i, c := range path {
@@ -332,7 +340,8 @@ func (s *MapServer) changeMap(sess *mapSession, mapName string, x, y int) error 
 	}
 	sess.stand(x, y)
 	sess.warping = true
-	sess.seen = nil  // the client forgets every unit when it loads a map
+	sess.seen = nil // the client forgets every unit when it loads a map
+	sess.stopAttack()
 	s.Char.mu.Lock() // order s.mu -> Char.mu, as in idleUnit; Map is read under either
 	sess.char.Map, sess.char.X, sess.char.Y = mapName, x, y
 	s.Char.mu.Unlock()

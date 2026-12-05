@@ -86,6 +86,8 @@ type itemDef struct {
 	Slots           int
 	EquipLevel      int
 	WeaponType      byte     // w* for weapons (SubType)
+	Range           int      // attack range in cells, weapons
+	WeaponLevel     int      // 1-4, weapons
 	Heal            itemHeal // what using it restores, from a Script of just "itemheal hp,sp;"
 }
 
@@ -149,10 +151,10 @@ func (d itemDef) clientType() byte {
 // itemDB is the item database. It starts with a few novice items (values from rathena db/pre-re/item_db_equip.yml)
 // so the server and tests work without rathena; LoadItemDB replaces it with the full rathena database.
 var itemDB = map[uint32]itemDef{
-	1201: {AegisName: "Knife", Name: "Knife", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 17, Weight: 400, Slots: 3, EquipLevel: 1},
-	1207: {AegisName: "Main_Gauche", Name: "Main Gauche", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 43, Weight: 600, Slots: 3, EquipLevel: 1},
-	1213: {AegisName: "Dagger", Name: "Dagger", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 73, Weight: 600, Slots: 2, EquipLevel: 12},
-	1101: {AegisName: "Sword", Name: "Sword", Type: itWeapon, WeaponType: w1hSword, Loc: eqpHandR, Atk: 25, Weight: 500, Slots: 3, EquipLevel: 2},
+	1201: {AegisName: "Knife", Name: "Knife", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 17, Weight: 400, Slots: 3, EquipLevel: 1, Range: 1, WeaponLevel: 1},
+	1207: {AegisName: "Main_Gauche", Name: "Main Gauche", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 43, Weight: 600, Slots: 3, EquipLevel: 1, Range: 1, WeaponLevel: 1},
+	1213: {AegisName: "Dagger", Name: "Dagger", Type: itWeapon, WeaponType: wDagger, Loc: eqpHandR, Atk: 73, Weight: 600, Slots: 2, EquipLevel: 12, Range: 1, WeaponLevel: 2},
+	1101: {AegisName: "Sword", Name: "Sword", Type: itWeapon, WeaponType: w1hSword, Loc: eqpHandR, Atk: 25, Weight: 500, Slots: 3, EquipLevel: 2, Range: 1, WeaponLevel: 1},
 	2101: {AegisName: "Guard", Name: "Guard", Type: itArmor, Loc: eqpHandL, View: 1, Def: 3, Weight: 300},
 	2220: {AegisName: "Hat", Name: "Hat", Type: itArmor, Loc: eqpHeadTop, View: 16, Def: 2, Weight: 200},
 	2301: {AegisName: "Cotton_Shirt", Name: "Cotton Shirt", Type: itArmor, Loc: eqpArmor, Def: 1, Weight: 100},
@@ -283,6 +285,13 @@ func itemFromYAML(f map[string]any) (itemDef, error) {
 	view, _ := yamlInt(f["View"])
 	d.View = uint16(view)
 	d.Atk, _ = yamlInt(f["Attack"])
+	d.Range, _ = yamlInt(f["Range"])
+	if d.Type == itWeapon {
+		d.WeaponLevel = 1 // the default for weapons
+		if v, ok := yamlInt(f["WeaponLevel"]); ok {
+			d.WeaponLevel = v
+		}
+	}
 	d.Def, _ = yamlInt(f["Defense"])
 	d.Weight, _ = yamlInt(f["Weight"])
 	d.Slots, _ = yamlInt(f["Slots"])

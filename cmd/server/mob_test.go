@@ -99,7 +99,7 @@ func TestMobView(t *testing.T) {
 	sess.stand(50, 50)
 	b := s.viewPackets(sess)
 	if len(b) != 108 || le.Uint16(b) != 0x9ff || b[4] != 5 || le.Uint32(b[5:]) != near.ID || le.Uint16(b[23:]) != 1002 ||
-		le.Uint16(b[13:]) != 400 || le.Uint32(b[73:]) != 50 || cstr(b[84:]) != "Poring" {
+		le.Uint16(b[13:]) != 400 || le.Uint32(b[73:]) != 0xffffffff || cstr(b[84:]) != "Poring" {
 		t.Fatalf("near % x", b)
 	}
 	if b := s.viewPackets(sess); len(b) != 0 {
