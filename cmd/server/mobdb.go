@@ -23,8 +23,25 @@ type mobDef struct {
 	AttackDelay           int
 	AttackMotion          int
 	DamageMotion          int
-	MVP                   bool // gives MVP exp
+	MVP                   bool   // gives MVP exp
+	Mode                  uint32 // md* flags, from Ai and Modes
 	Drops                 []mobDrop
+}
+
+// Monster mode flags, rathena mmo.hpp e_mode (the ones this server uses).
+const (
+	mdCanMove      = 0x1
+	mdNoRandomWalk = 0x20
+)
+
+// mobModeNames are the Modes keys of mob_db.yml this server uses, lower case.
+var mobModeNames = map[string]uint32{"canmove": mdCanMove, "norandomwalk": mdNoRandomWalk}
+
+// mobAIModes are the modes of each Ai type, rathena mob.hpp e_aegis_monstertype. Unknown types are 06 (none).
+var mobAIModes = map[string]uint32{
+	"01": 0x81, "02": 0x83, "03": 0x1089, "04": 0x3885, "05": 0x2085, "06": 0, "07": 0x108B, "08": 0x7085,
+	"09": 0x3095, "10": 0x84, "11": 0x84, "12": 0x2085, "13": 0x308D, "17": 0x91, "19": 0x3095, "20": 0x3295,
+	"21": 0x3695, "24": 0xA1, "25": 0x1, "26": 0xB695, "27": 0x8084, "ABR_PASSIVE": 0x21, "ABR_OFFENSIVE": 0xA5,
 }
 
 type mobDrop struct {
@@ -72,6 +89,25 @@ func mobFromYAML(f map[string]any) *mobDef {
 		d.Stats[i] = num(k, 1)
 	}
 	d.MVP = num("MvpExp", 0) > 0
+	d.Mode = mobAIModes["06"]
+	switch ai := f["Ai"].(type) { // "Ai: 02" may decode as a number
+	case string:
+		d.Mode = mobAIModes[ai]
+	case int:
+		d.Mode = mobAIModes[fmt.Sprintf("%02d", ai)]
+	case float64: // 08 and 09 are not octal, so the YAML decoder reads them as floats
+		d.Mode = mobAIModes[fmt.Sprintf("%02d", int(ai))]
+	}
+	if modes, ok := f["Modes"].(map[string]any); ok {
+		for name, on := range modes {
+			bit := mobModeNames[strings.ToLower(name)]
+			if on == true {
+				d.Mode |= bit
+			} else {
+				d.Mode &^= bit
+			}
+		}
+	}
 	if list, ok := f["Drops"].([]any); ok {
 		for _, e := range list {
 			m, _ := e.(map[string]any)

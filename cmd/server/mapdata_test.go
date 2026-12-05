@@ -101,9 +101,12 @@ func TestFindPath(t *testing.T) {
 		t.Fatal("paths longer than MAX_WALKPATH must fail")
 	}
 
-	times := stepTimes(point{0, 0}, []point{{1, 1}, {2, 1}})
+	times := stepTimes(point{0, 0}, []point{{1, 1}, {2, 1}}, walkSpeed)
 	if times[0] != 210*time.Millisecond || times[1] != 360*time.Millisecond {
 		t.Fatalf("step times %v", times)
+	}
+	if times := stepTimes(point{0, 0}, []point{{1, 1}, {2, 1}}, 400); times[1] != 960*time.Millisecond { // a Poring
+		t.Fatalf("slow step times %v", times)
 	}
 }
 

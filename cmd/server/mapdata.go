@@ -260,15 +260,15 @@ func sign(v int) int {
 }
 
 // stepTimes are the cumulative times at which each cell of path is reached starting from from,
-// like unit_walktoxy_timer: diagonal steps take speed*14/10.
-func stepTimes(from point, path []point) []time.Duration {
+// like unit_walktoxy_timer: a step takes speed ms, a diagonal one speed*14/10.
+func stepTimes(from point, path []point, speed int) []time.Duration {
 	times := make([]time.Duration, len(path))
 	var t time.Duration
 	prev := from
 	for i, p := range path {
-		d := walkSpeed
+		d := speed
 		if p.X != prev.X && p.Y != prev.Y {
-			d = walkSpeed * moveDiagonalCost / moveCost
+			d = speed * moveDiagonalCost / moveCost
 		}
 		t += time.Duration(d) * time.Millisecond
 		times[i], prev = t, p
