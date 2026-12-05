@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	stdmaps "maps"
 	"net"
 	"strings"
 	"sync"
@@ -74,6 +75,7 @@ type Character struct {
 	Save                 startPoint // where the char returns after dying (save_map, save_x, save_y)
 	DeleteDate           int64      // unix time, 0 = not queued
 	Items                []Item
+	Skills               map[uint16]int // learned skill levels by skill ID (rathena's skill table, flag 0)
 }
 
 // MapAuth is what the map-server will verify a client against after char select.
@@ -232,6 +234,7 @@ func (s *CharServer) SaveChar(c *Character) {
 	s.mu.Lock()
 	snap := *c
 	snap.Items = append([]Item(nil), c.Items...)
+	snap.Skills = stdmaps.Clone(c.Skills)
 	s.mu.Unlock()
 	if err := s.Store.SaveChar(&snap); err != nil {
 		log.Printf("char: saving %q (id %d): %v", snap.Name, snap.ID, err)

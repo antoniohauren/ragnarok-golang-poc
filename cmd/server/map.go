@@ -27,6 +27,7 @@ var mapPacketLen = map[uint16]int{
 	0x0447: 2,  // CZ_BLOCKING_PLAY_CANCEL
 	0x018a: 4,  // CZ_REQ_DISCONNECT
 	0x00b2: 3,  // CZ_RESTART
+	0x0112: 4,  // CZ_UPGRADE_SKILLLEVEL
 	0x00bb: 5,  // CZ_STATUS_CHANGE
 	0x0998: 8,  // CZ_REQ_WEAR_EQUIP
 	0x00ab: 4,  // CZ_REQ_TAKEOFF_EQUIP
@@ -242,6 +243,7 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		s.mu.Unlock()
 		s.Char.mu.Lock()
 		out := append(statusPackets(sess.char), inventoryPackets(sess.char)...)
+		out = append(out, skillListPacket(sess.char)...)
 		out = append(out, warpUnits(sess.char.Map)...)
 		s.Char.mu.Unlock()
 		// ZC_NOTIFY_ACTORINIT: 2019+ clients keep the UI (hotkeys like alt+a) locked until this arrives.
@@ -273,6 +275,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return s.pickup(sess, le.Uint32(p[2:]))
 	case 0x00b2:
 		return s.restart(sess, p[2])
+	case 0x0112:
+		return s.skillUp(sess, le.Uint16(p[2:]))
 	case 0x018a:
 		return errors.New("client quit")
 	}

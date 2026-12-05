@@ -27,6 +27,12 @@ func gainExp(c *Character, base, jobExp int64) (self, area []byte) {
 	if int(c.JobLevel) >= j.MaxJobLevel {
 		jobExp = 0
 	}
+	before := skillList(c)
+	defer func() { // status_calc_pc resends the skill list when a level unlocked skills
+		if !sameSkills(before, skillList(c)) {
+			self = append(self, skillListPacket(c)...)
+		}
+	}()
 	if base > 0 {
 		c.BaseExp += base
 		if baseLevelUp(c) {

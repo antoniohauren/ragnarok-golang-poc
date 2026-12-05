@@ -61,6 +61,17 @@ func main() {
 		}
 		log.Printf("job database: %d classes in %s", len(jobDB), time.Since(start).Round(time.Millisecond))
 
+		start = time.Now()
+		if skillDB, err = LoadSkillDB(*rathena, *mode); err != nil {
+			log.Fatalf("skill database: %v", err)
+		}
+		skillByName = indexSkillNames(skillDB)
+		if skillTrees, err = LoadSkillTree(*rathena, *mode, skillByName); err != nil {
+			log.Fatalf("skill tree: %v", err)
+		}
+		log.Printf("skills: %d in the database, trees for %d classes in %s", len(skillDB), len(skillTrees),
+			time.Since(start).Round(time.Millisecond))
+
 		if sizeFix, attrFix, err = LoadBattleDB(*rathena, *mode); err != nil {
 			log.Fatalf("size/element tables: %v", err)
 		}

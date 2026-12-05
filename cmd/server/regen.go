@@ -92,7 +92,7 @@ func (sess *mapSession) regen(now time.Time) []byte {
 
 // sitStand is clif_parse_ActionRequest_sub's sit down (2) and stand up (3): the player stops where it is and
 // everyone around sees it sit or stand (clif_sitting / clif_standing, ZC_NOTIFY_ACT).
-// shortcut: there are no skills yet, so sitting does not need Basic Skill level 3 (basic_skill_check).
+// Sitting needs Basic Skill level 3 (basic_skill_check).
 func (s *MapServer) sitStand(sess *mapSession, sit bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,6 +102,15 @@ func (s *MapServer) sitStand(sess *mapSession, sit bool) error {
 	if sess.dead {
 		_, err := sess.conn.Write(vanish(sess.char.AccountID, 1))
 		return err
+	}
+	if sit && basicSkillCheck {
+		s.Char.mu.Lock()
+		lv := checkSkill(sess.char, skNVBasic)
+		s.Char.mu.Unlock()
+		if lv < 3 { // sitting needs Basic Skill level 3
+			_, err := sess.conn.Write(skillFail(skNVBasic, skillFailLevel, 2))
+			return err
+		}
 	}
 	sess.stopAttack()
 	if x, y := sess.pos(); sess.walking() { // unit_stop_walking(USW_FIXPOS)
