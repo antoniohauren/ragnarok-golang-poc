@@ -79,9 +79,14 @@ func distanceClient(dx, dy int) int {
 }
 
 // requestAct handles CZ_REQUEST_ACT2: action 0 attacks once, 7 keeps attacking (unit_attack).
-// shortcut: sitting and standing (2, 3) are ignored; only monsters can be attacked.
+// Sitting down (2) and standing up (3) go to sitStand.
+// shortcut: only monsters can be attacked.
 func (s *MapServer) requestAct(sess *mapSession, target uint32, action byte) error {
-	if action != 0 && action != 7 {
+	switch action {
+	case dmgSitDown, dmgStandUp:
+		return s.sitStand(sess, action == dmgSitDown)
+	case 0, 7:
+	default:
 		return nil
 	}
 	s.mu.Lock()

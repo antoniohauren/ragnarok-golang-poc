@@ -165,6 +165,7 @@ func (s *MapServer) UnitLoop(interval time.Duration) {
 		}
 		s.mobAI(now)
 		s.expireItems(now)
+		s.naturalHeal(now)
 		for sess := range s.sessions {
 			if b := s.viewPackets(sess); len(b) > 0 {
 				sess.conn.Write(b) // a dead peer's own read loop will clean it up
