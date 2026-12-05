@@ -75,6 +75,10 @@ func TestSitStand(t *testing.T) {
 	c := &Character{AccountID: 2000001, Map: "nowhere", HP: 10, MaxHP: 10}
 	sess := drained(t, c, 10, 10)
 	s.sessions[sess] = struct{}{}
+	if err := s.requestAct(sess, 0, dmgSitDown); err != nil || sess.sitting {
+		t.Fatalf("sat down without Basic Skill 3: %v", err)
+	}
+	c.Skills = map[uint16]int{skNVBasic: 3}
 	if err := s.requestAct(sess, 0, dmgSitDown); err != nil || !sess.sitting {
 		t.Fatalf("sit: %v %v", err, sess.sitting)
 	}

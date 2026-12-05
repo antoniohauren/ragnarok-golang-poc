@@ -154,3 +154,15 @@ func TestFloorItemView(t *testing.T) {
 		t.Fatalf("fall entry % x", d)
 	}
 }
+
+func TestGiveCommandExp(t *testing.T) {
+	c := &Character{AccountID: 2000000, Str: 1, Agi: 1, Vit: 1, Int: 1, Dex: 1, Luk: 1, BaseLevel: 1, JobLevel: 1, HP: 5}
+	// novice: 9 + 16 base exp to level 3, then 25 to 4; 10 + 18 job exp to job level 3
+	self, area := giveCommandExp(c, 30, 30)
+	if c.BaseLevel != 3 || c.BaseExp != 5 || c.JobLevel != 3 || c.JobExp != 2 || c.SkillPoint != 2 {
+		t.Fatalf("base %d (%d) job %d (%d) points %d", c.BaseLevel, c.BaseExp, c.JobLevel, c.JobExp, c.SkillPoint)
+	}
+	if len(self) == 0 || len(area) != 4*10 { // two base and two job level up effects
+		t.Fatalf("self %d bytes, area %d bytes", len(self), len(area))
+	}
+}

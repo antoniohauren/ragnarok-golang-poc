@@ -38,7 +38,40 @@ func playerChat(msg string) []byte {
 	return b
 }
 
-const commandHelp = "Commands: @warp <map> [x y], @item <id or AegisName> [amount], @damage [n], @heal [n], @levelup [n]"
+const commandHelp = "Commands: @warp <map> [x y], @item <id or AegisName> [amount], @damage [n], @heal [n], @levelup [n], @exp <base> [job]"
+
+// giveCommandExp gives c base and job exp as gainExp does, but in steps of at most one level so a large
+// amount gives every level it is worth (multi_level_up only limits exp from monsters). Caller holds Char.mu.
+func giveCommandExp(c *Character, base, jobExp int64) (self, area []byte) {
+	j := job(c.Class)
+	step := func(rest *int64, table []int64, lv uint16, maxLv int, have int64) int64 {
+		next := nextExp(table, int(lv), maxLv)
+		if next == 0 {
+			*rest = 0
+			return 0
+		}
+		give := min(*rest, max(next-have, 1))
+		*rest -= give
+		return give
+	}
+	for base > 0 {
+		give := step(&base, j.BaseExp, c.BaseLevel, j.MaxBaseLevel, c.BaseExp)
+		if give == 0 {
+			break
+		}
+		s, a := gainExp(c, give, 0)
+		self, area = append(self, s...), append(area, a...)
+	}
+	for jobExp > 0 {
+		give := step(&jobExp, j.JobExp, c.JobLevel, j.MaxJobLevel, c.JobExp)
+		if give == 0 {
+			break
+		}
+		s, a := gainExp(c, 0, give)
+		self, area = append(self, s...), append(area, a...)
+	}
+	return self, area
+}
 
 // command runs a test command for sess's char.
 // shortcut: every player may use every command; add account GM levels before this faces real players.
@@ -118,6 +151,19 @@ func (s *MapServer) command(sess *mapSession, line string) error {
 			out = append(out, parChange(uint16(p[0]), int32(p[1]))...)
 		}
 		reply = fmt.Sprintf("Base level %d.", c.BaseLevel)
+	case "@exp":
+		if len(f) < 2 {
+			reply = "Usage: @exp <base exp> [job exp], e.g. @exp 0 500"
+			break
+		}
+		var area []byte
+		out, area = giveCommandExp(c, int64(max(arg(1, 0), 0)), int64(max(arg(2, 0), 0)))
+		out = append(out, area...) // the level up effect, for the player too
+		if len(area) > 0 {
+			defer s.broadcast(sess, area) // after Char.mu is released: broadcast takes s.mu
+		}
+		reply = fmt.Sprintf("Base level %d (%d exp), job level %d (%d exp), %d skill points.",
+			c.BaseLevel, c.BaseExp, c.JobLevel, c.JobExp, c.SkillPoint)
 	default:
 		reply = commandHelp
 	}

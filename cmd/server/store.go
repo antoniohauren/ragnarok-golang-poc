@@ -115,8 +115,50 @@ func (s *SQLStore) LoadChars(accountID uint32) ([]*Character, error) {
 		if c.Items, err = s.loadItems(c.ID); err != nil {
 			return nil, err
 		}
+		if c.Skills, err = s.loadSkills(c.ID); err != nil {
+			return nil, err
+		}
 	}
 	return list, nil
+}
+
+// loadSkills reads the char's learned skills (flag 0, SKILL_FLAG_PERMANENT); rows with other flags are left alone.
+func (s *SQLStore) loadSkills(charID uint32) (map[uint16]int, error) {
+	rows, err := s.db.Query("SELECT `id`, `lv` FROM `skill` WHERE `char_id` = ? AND `flag` = 0", charID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	skills := map[uint16]int{}
+	for rows.Next() {
+		var id uint16
+		var lv int
+		if err := rows.Scan(&id, &lv); err != nil {
+			return nil, err
+		}
+		if lv > 0 {
+			skills[id] = lv
+		}
+	}
+	return skills, rows.Err()
+}
+
+// saveSkills replaces the char's learned skill rows (flag 0); INSERT IGNORE keeps rows rathena wrote with
+// other flags for the same skill.
+func (s *SQLStore) saveSkills(c *Character) error {
+	if _, err := s.db.Exec("DELETE FROM `skill` WHERE `char_id` = ? AND `flag` = 0", c.ID); err != nil {
+		return err
+	}
+	for id, lv := range c.Skills {
+		if lv <= 0 {
+			continue
+		}
+		if _, err := s.db.Exec("INSERT IGNORE INTO `skill` (`char_id`, `id`, `lv`, `flag`) VALUES (?, ?, ?, 0)",
+			c.ID, id, lv); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func clampStat(v uint16) byte { return byte(min(v, 255)) }
@@ -207,7 +249,10 @@ func (s *SQLStore) SaveChar(c *Character) error {
 	if err != nil {
 		return err
 	}
-	return s.saveItems(c)
+	if err := s.saveItems(c); err != nil {
+		return err
+	}
+	return s.saveSkills(c)
 }
 
 // saveItems replaces the char's rows of items in itemDB, so items written by rathena that this server does not know survive.
@@ -264,11 +309,13 @@ func (s *SQLStore) saveItems(c *Character) error {
 	return tx.Commit()
 }
 
-// DeleteChar removes the character and its inventory.
-// shortcut: rathena also clears skills, storage, party/guild membership and more (char_delete_char_sql); add those as they get used.
+// DeleteChar removes the character, its inventory and skills.
+// shortcut: rathena also clears storage, party/guild membership and more (char_delete_char_sql); add those as they get used.
 func (s *SQLStore) DeleteChar(charID uint32) error {
-	if _, err := s.db.Exec("DELETE FROM `inventory` WHERE `char_id` = ?", charID); err != nil {
-		return err
+	for _, table := range []string{"inventory", "skill"} {
+		if _, err := s.db.Exec("DELETE FROM `"+table+"` WHERE `char_id` = ?", charID); err != nil {
+			return err
+		}
 	}
 	_, err := s.db.Exec("DELETE FROM `char` WHERE `char_id` = ?", charID)
 	return err

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -262,6 +263,11 @@ func TestSQLStore(t *testing.T) {
 
 	c.BaseLevel, c.Str, c.StatusPoint, c.X, c.Y = 5, 9, 3, 30, 40
 	c.BaseExp, c.JobExp, c.SkillPoint = 70, 12, 2
+	c.Skills = map[uint16]int{skNVBasic: 4}
+	// a row rathena wrote with another flag (granted) is kept as is
+	if _, err := s.db.Exec("INSERT INTO `skill` (`char_id`, `id`, `lv`, `flag`) VALUES (?, 142, 1, 3)", c.ID); err != nil {
+		t.Fatal(err)
+	}
 	c.Items = []Item{{ID: 1201, Amount: 1, Equip: eqpHandR, Identify: 1}, {ID: 2301, Amount: 1, Identify: 1}, newItem(501, 12), loaded[0]}
 	if err := s.SaveChar(c); err != nil {
 		t.Fatal(err)
@@ -278,6 +284,14 @@ func TestSQLStore(t *testing.T) {
 		got.X != 30 || got.Y != 40 || got.Map != "iz_int" || got.Sex != 0 || got.HairColor != 2 ||
 		got.BaseExp != 70 || got.JobExp != 12 || got.SkillPoint != 2 || got.Save != (startPoint{"iz_int", 18, 26}) {
 		t.Fatalf("loaded %+v", got)
+	}
+	if !reflect.DeepEqual(got.Skills, map[uint16]int{skNVBasic: 4}) {
+		t.Fatalf("skills %v", got.Skills)
+	}
+	var granted int
+	s.db.QueryRow("SELECT COUNT(*) FROM `skill` WHERE `char_id` = ? AND `id` = 142 AND `flag` = 3", c.ID).Scan(&granted)
+	if granted != 1 {
+		t.Fatal("granted skill row lost")
 	}
 	if len(got.Items) != 4 {
 		t.Fatalf("items %+v", got.Items)
@@ -305,5 +319,10 @@ func TestSQLStore(t *testing.T) {
 	}
 	if list, _ := s.LoadChars(a.ID); len(list) != 0 {
 		t.Fatalf("still %d chars after delete", len(list))
+	}
+	var left int
+	s.db.QueryRow("SELECT COUNT(*) FROM `skill` WHERE `char_id` = ?", c.ID).Scan(&left)
+	if left != 0 {
+		t.Fatalf("%d skill rows left after delete", left)
 	}
 }

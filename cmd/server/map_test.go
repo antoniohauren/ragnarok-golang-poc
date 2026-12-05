@@ -55,6 +55,10 @@ func TestMapEnter(t *testing.T) {
 	if b := read(t, m, 10); le.Uint16(b) != 0xb08 || le.Uint16(b[6:]) != 0xb0b { // empty inventory: start + end
 		t.Fatalf("inventory: % x", b)
 	}
+	// a new Novice sees Basic Skill at level 0, raisable
+	if b := read(t, m, 4+37); le.Uint16(b) != 0x10f || le.Uint16(b[4:]) != skNVBasic || b[4+36] != 1 {
+		t.Fatalf("skill list: % x", b)
+	}
 	if b := read(t, m, 2); le.Uint16(b) != 0xb1b {
 		t.Fatalf("actorinit: % x", b)
 	}
