@@ -102,9 +102,14 @@ func TestEncodeMove(t *testing.T) {
 }
 
 func TestWalkPos(t *testing.T) {
-	s := &mapSession{fromX: 10, fromY: 10, toX: 20, toY: 15, walkStart: time.Now().Add(-5 * walkSpeed * time.Millisecond)}
-	if x, y := s.pos(); x != 15 || y != 12 {
-		t.Fatalf("mid walk %d,%d", x, y)
+	// no map data: diagonal first (210 ms a step), then straight (150 ms)
+	s := &mapSession{fromX: 10, fromY: 10, toX: 20, toY: 15, walkStart: time.Now().Add(-(2*210 + 10) * time.Millisecond)}
+	if x, y := s.pos(); x != 12 || y != 12 {
+		t.Fatalf("mid diagonal %d,%d", x, y)
+	}
+	s.walkStart = time.Now().Add(-(5*210 + 2*150 + 10) * time.Millisecond)
+	if x, y := s.pos(); x != 17 || y != 15 {
+		t.Fatalf("mid straight %d,%d", x, y)
 	}
 	s.walkStart = time.Now().Add(-time.Minute)
 	if x, y := s.pos(); x != 20 || y != 15 {

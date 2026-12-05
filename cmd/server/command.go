@@ -40,7 +40,7 @@ func playerChat(msg string) []byte {
 	return b
 }
 
-const commandHelp = "Commands: @item <id or AegisName> [amount], @damage [n], @heal [n], @levelup [n]"
+const commandHelp = "Commands: @warp <map> [x y], @item <id or AegisName> [amount], @damage [n], @heal [n], @levelup [n]"
 
 // command runs a test command for sess's char.
 // shortcut: every player may use every command; add account GM levels before this faces real players.
@@ -53,6 +53,18 @@ func (s *MapServer) command(sess *mapSession, line string) error {
 			}
 		}
 		return def
+	}
+	if f[0] == "@warp" || f[0] == "@go" { // changeMap takes the locks itself
+		if len(f) < 2 {
+			_, err := sess.conn.Write(playerChat("Usage: @warp <map> [x y], e.g. @warp prontera 156 191"))
+			return err
+		}
+		name := strings.ToLower(strings.TrimSuffix(f[1], ".gat"))
+		if len(maps) > 0 && lookupMap(name) == nil {
+			_, err := sess.conn.Write(playerChat(fmt.Sprintf("Map %q not found.", name)))
+			return err
+		}
+		return s.changeMap(sess, name, arg(2, 0), arg(3, 0))
 	}
 	s.Char.mu.Lock()
 	c := sess.char

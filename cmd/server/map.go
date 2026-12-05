@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -113,21 +114,38 @@ func (s *MapServer) handle(c net.Conn) {
 type mapSession struct {
 	conn net.Conn
 	char *Character
-	// current walk; the client pathfinds and animates it, the server only tracks position.
+	// current walk, guarded by MapServer.mu: the client finds the same path and animates it, the server
+	// follows it in time to know the position and which warps are stepped on.
 	fromX, fromY, toX, toY int
 	walkStart              time.Time
+	path                   []point         // cells after (fromX, fromY), ending at (toX, toY)
+	times                  []time.Duration // when each path cell is reached, from walkStart
+	walkID                 int             // bumped by each walk and map change, so stale warp timers do nothing
+	warping                bool            // between a map change and the client's CZ_NOTIFY_ACTORINIT
 }
 
-// pos estimates where the char is now along its last walk.
-// shortcut: straight-line interpolation at walkSpeed ms/cell, no map cell data; replace with real pathfinding when collision/other players matter.
+// pos is where the char is now along its walk: the last path cell already reached.
 func (sess *mapSession) pos() (int, int) {
-	dx, dy := sess.toX-sess.fromX, sess.toY-sess.fromY
-	n := max(abs(dx), abs(dy))
-	steps := int(time.Since(sess.walkStart).Milliseconds() / walkSpeed)
-	if steps >= n {
-		return sess.toX, sess.toY
+	if sess.path == nil { // set directly (tests, spawn): straight line at walkSpeed
+		sess.path = straightPath(sess.fromX, sess.fromY, sess.toX, sess.toY)
+		sess.times = stepTimes(point{sess.fromX, sess.fromY}, sess.path)
 	}
-	return sess.fromX + dx*steps/n, sess.fromY + dy*steps/n
+	elapsed := time.Since(sess.walkStart)
+	x, y := sess.fromX, sess.fromY
+	for i, t := range sess.times {
+		if elapsed < t {
+			break
+		}
+		x, y = sess.path[i].X, sess.path[i].Y
+	}
+	return x, y
+}
+
+// stand puts sess at (x, y) with no walk.
+func (sess *mapSession) stand(x, y int) {
+	sess.fromX, sess.fromY, sess.toX, sess.toY = x, y, x, y
+	sess.path, sess.times = []point{}, nil
+	sess.walkID++
 }
 
 func abs(v int) int {
@@ -149,14 +167,20 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 			return err
 		}
 		sess.char = char
-		sess.fromX, sess.fromY, sess.toX, sess.toY = char.X, char.Y, char.X, char.Y
+		s.mu.Lock()
+		sess.stand(char.X, char.Y)
+		s.mu.Unlock()
 		return nil
 	}
 	switch cmd {
 	case 0x007d:
 		log.Printf("map: %q loaded %s", sess.char.Name, sess.char.Map)
+		s.mu.Lock()
+		sess.warping = false
+		s.mu.Unlock()
 		s.Char.mu.Lock()
 		out := append(statusPackets(sess.char), inventoryPackets(sess.char)...)
+		out = append(out, warpUnits(sess.char.Map)...)
 		s.Char.mu.Unlock()
 		// ZC_NOTIFY_ACTORINIT: 2019+ clients keep the UI (hotkeys like alt+a) locked until this arrives.
 		out = append(out, 0x1b, 0x0b)
@@ -185,14 +209,41 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 	return nil
 }
 
-// walk accepts any destination and replies ZC_NOTIFY_PLAYERMOVE; the client walks there itself.
+// walk handles CZ_REQUEST_MOVE2 like unit_walktoxy: it finds the path from the current cell, replies
+// ZC_NOTIFY_PLAYERMOVE and, if the path steps on a warp, moves the char to the warp's map when it gets there.
+// An unreachable destination gets no reply, like rathena, and the client stays where it is.
 func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	x := int(p[2])<<2 | int(p[3]>>6)
 	y := int(p[3]&0x3f)<<4 | int(p[4]>>4)
 	s.mu.Lock()
-	sess.fromX, sess.fromY = sess.pos()
-	sess.toX, sess.toY, sess.walkStart = x, y, time.Now()
+	if sess.warping {
+		s.mu.Unlock()
+		return nil
+	}
+	fx, fy := sess.pos()
+	var path []point
+	if m := lookupMap(sess.char.Map); m != nil {
+		var ok bool
+		if path, ok = m.findPath(fx, fy, x, y); !ok {
+			s.mu.Unlock()
+			return nil
+		}
+	} else {
+		path = straightPath(fx, fy, x, y)
+	}
+	sess.fromX, sess.fromY, sess.toX, sess.toY = fx, fy, x, y
+	sess.path, sess.times = path, stepTimes(point{fx, fy}, path)
+	sess.walkStart = time.Now()
+	sess.walkID++
 	move := s.movePacket(sess)
+	// the first warp cell on the path ends the walk there (npc_touch_area on each step)
+	for i, c := range path {
+		if w, ok := warpAt(sess.char.Map, c.X, c.Y); ok {
+			id := sess.walkID
+			time.AfterFunc(sess.times[i], func() { s.warpTouched(sess, id, w) })
+			break
+		}
+	}
 	s.mu.Unlock()
 	s.Char.mu.Lock()
 	sess.char.X, sess.char.Y = x, y // shortcut: saved as destination, so relogging mid-walk spawns at the target.
@@ -201,10 +252,66 @@ func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	out := make([]byte, 12)
 	binary.LittleEndian.PutUint16(out, 0x0087)
 	binary.LittleEndian.PutUint32(out[2:], s.tick())
-	copy(out[6:], encodeMove(sess.fromX, sess.fromY, x, y))
+	copy(out[6:], encodeMove(fx, fy, x, y))
 	_, err := sess.conn.Write(out)
 	s.broadcast(sess, move)
 	return err
+}
+
+// warpTouched runs when a walk reaches a warp cell, unless another walk or map change came first.
+func (s *MapServer) warpTouched(sess *mapSession, walkID int, w warpNPC) {
+	s.mu.Lock()
+	stale := sess.walkID != walkID || sess.warping
+	s.mu.Unlock()
+	if stale {
+		return
+	}
+	log.Printf("map: %q took warp %s: %s (%d,%d) -> %s (%d,%d)", sess.char.Name, w.Name, w.Map, w.X, w.Y, w.ToMap, w.ToX, w.ToY)
+	if err := s.changeMap(sess, w.ToMap, w.ToX, w.ToY); err != nil {
+		sess.conn.Close() // the read loop ends the session
+	}
+}
+
+// changeMap is pc_setpos for a map on this server: the char vanishes from its map and the client is told to
+// load the new one with ZC_NPCACK_MAPMOVE; it rejoins when it sends CZ_NOTIFY_ACTORINIT.
+// A cell that is not walkable (or 0,0) is replaced by a random one, like pc_setpos.
+func (s *MapServer) changeMap(sess *mapSession, mapName string, x, y int) error {
+	mapName = strings.TrimSuffix(mapName, ".gat")
+	m := lookupMap(mapName)
+	if m != nil && !m.walkable(x, y) {
+		var ok bool
+		if x, y, ok = m.randomCell(); !ok {
+			return fmt.Errorf("no free cell on %s", mapName)
+		}
+	}
+	s.mu.Lock()
+	if _, on := s.sessions[sess]; on {
+		delete(s.sessions, sess)
+		s.broadcastLocked(sess, vanish(sess.char.AccountID, 0)) // CLR_OUTSIGHT
+	}
+	sess.stand(x, y)
+	sess.warping = true
+	s.Char.mu.Lock() // order s.mu -> Char.mu, as in idleUnit; Map is read under either
+	sess.char.Map, sess.char.X, sess.char.Y = mapName, x, y
+	s.Char.mu.Unlock()
+	s.mu.Unlock()
+
+	out := make([]byte, 22)
+	binary.LittleEndian.PutUint16(out, 0x0091)
+	copy(out[2:17], mapName+".gat") // MAP_NAME_LENGTH_EXT 16, keep a NUL
+	binary.LittleEndian.PutUint16(out[18:], uint16(x))
+	binary.LittleEndian.PutUint16(out[20:], uint16(y))
+	_, err := sess.conn.Write(out)
+	return err
+}
+
+// vanish is ZC_NOTIFY_VANISH: type 0 out of sight, 1 died, 2 logged out, 3 teleported.
+func vanish(aid uint32, typ byte) []byte {
+	out := make([]byte, 7)
+	binary.LittleEndian.PutUint16(out, 0x0080)
+	binary.LittleEndian.PutUint32(out[2:], aid)
+	out[6] = typ
+	return out
 }
 
 // join registers a loaded session: it gets out plus every player already on its map, and they get it.
@@ -233,11 +340,7 @@ func (s *MapServer) leave(sess *mapSession) {
 		return
 	}
 	delete(s.sessions, sess)
-	out := make([]byte, 7)
-	binary.LittleEndian.PutUint16(out, 0x0080)
-	binary.LittleEndian.PutUint32(out[2:], sess.char.AccountID)
-	out[6] = 2
-	s.broadcastLocked(sess, out)
+	s.broadcastLocked(sess, vanish(sess.char.AccountID, 2))
 }
 
 func (s *MapServer) broadcast(sess *mapSession, b []byte) {
@@ -321,6 +424,14 @@ func (s *MapServer) enter(c net.Conn, p []byte) (*Character, error) {
 	}
 	s.Char.mu.Lock()
 	char := s.Char.chars[cid]
+	if char != nil {
+		// a saved spot on a wall (or a map edited since) spawns on a random free cell, like pc_setpos
+		if m := lookupMap(char.Map); m != nil && !m.walkable(char.X, char.Y) {
+			if x, y, ok := m.randomCell(); ok {
+				char.X, char.Y = x, y
+			}
+		}
+	}
 	s.Char.mu.Unlock()
 	if char == nil {
 		c.Write([]byte{0x74, 0x00, 1})

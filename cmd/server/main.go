@@ -41,8 +41,21 @@ func main() {
 		}
 		log.Printf("item database: %d items (%d usable with itemheal) from %s (%s) in %s",
 			len(db), usable, *rathena, *mode, time.Since(start).Round(time.Millisecond))
+
+		start = time.Now()
+		if maps, err = LoadMapCache(*rathena, *mode); err != nil {
+			log.Fatalf("map cache: %v", err)
+		}
+		if warps, err = LoadWarps(*rathena, *mode); err != nil {
+			log.Fatalf("warps: %v", err)
+		}
+		n := 0
+		for _, list := range warps {
+			n += len(list)
+		}
+		log.Printf("maps: %d maps and %d warps in %s", len(maps), n, time.Since(start).Round(time.Millisecond))
 	} else {
-		log.Printf("no -rathena given: only %d built-in items", len(itemDB))
+		log.Printf("no -rathena given: only %d built-in items, no map cells or warps", len(itemDB))
 	}
 
 	login := NewLoginServer()
