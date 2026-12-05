@@ -98,7 +98,7 @@ func main() {
 		log.Printf("no -db given: accounts and characters live in memory (test/test, test2/test2)")
 	}
 	mapServer := NewMapServer(char)
-	go mapServer.ViewLoop(100 * time.Millisecond)
+	go mapServer.UnitLoop(100 * time.Millisecond)
 	if *dsn != "" {
 		go mapServer.Autosave(*autosave)
 		stop := make(chan os.Signal, 1)

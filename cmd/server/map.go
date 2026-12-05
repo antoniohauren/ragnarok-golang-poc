@@ -32,6 +32,8 @@ var mapPacketLen = map[uint16]int{
 	0x0439: 8,  // CZ_USE_ITEM2
 	0x00f3: -1, // CZ_REQUEST_CHAT
 	0x08c9: 2,  // CZ_REQ_SE_CASH_TAB_CODE (cash shop list, sent on map load by 2025 clients): ignored
+	0x0ac0: 26, // CZ_REQ_OPEN_MAILBOX (RODEX): ignored, no mail yet
+	0x09e9: 2,  // CZ_CLOSE_MAILBOX: ignored
 }
 
 type MapServer struct {
@@ -117,38 +119,72 @@ func (s *MapServer) handle(c net.Conn) {
 type mapSession struct {
 	conn net.Conn
 	char *Character
-	// current walk, guarded by MapServer.mu: the client finds the same path and animates it, the server
-	// follows it in time to know the position and which warps are stepped on.
+	walker
+	walkID  int             // bumped by each walk and map change, so stale warp timers do nothing
+	warping bool            // between a map change and the client's CZ_NOTIFY_ACTORINIT
+	seen    map[uint32]bool // monsters the client has been shown on this map
+}
+
+// walker is a unit's current walk, guarded by MapServer.mu: the client finds the same path and animates it,
+// the server follows it in time to know the position (and, for players, which warps are stepped on).
+type walker struct {
 	fromX, fromY, toX, toY int
 	walkStart              time.Time
 	path                   []point         // cells after (fromX, fromY), ending at (toX, toY)
 	times                  []time.Duration // when each path cell is reached, from walkStart
-	walkID                 int             // bumped by each walk and map change, so stale warp timers do nothing
-	warping                bool            // between a map change and the client's CZ_NOTIFY_ACTORINIT
-	seen                   map[uint32]bool // monsters the client has been shown on this map
+	speed                  int             // ms per cell; 0 is a player's walkSpeed
 }
 
-// pos is where the char is now along its walk: the last path cell already reached.
-func (sess *mapSession) pos() (int, int) {
-	if sess.path == nil { // set directly (tests, spawn): straight line at walkSpeed
-		sess.path = straightPath(sess.fromX, sess.fromY, sess.toX, sess.toY)
-		sess.times = stepTimes(point{sess.fromX, sess.fromY}, sess.path)
+func (w *walker) walkSpeed() int {
+	if w.speed > 0 {
+		return w.speed
 	}
-	elapsed := time.Since(sess.walkStart)
-	x, y := sess.fromX, sess.fromY
-	for i, t := range sess.times {
+	return walkSpeed
+}
+
+// pos is where the unit is now along its walk: the last path cell already reached.
+func (w *walker) pos() (int, int) {
+	if w.path == nil { // set directly (tests): straight line
+		w.path = straightPath(w.fromX, w.fromY, w.toX, w.toY)
+		w.times = stepTimes(point{w.fromX, w.fromY}, w.path, w.walkSpeed())
+	}
+	elapsed := time.Since(w.walkStart)
+	x, y := w.fromX, w.fromY
+	for i, t := range w.times {
 		if elapsed < t {
 			break
 		}
-		x, y = sess.path[i].X, sess.path[i].Y
+		x, y = w.path[i].X, w.path[i].Y
 	}
 	return x, y
 }
 
+// walking tells whether the unit has not reached the end of its walk yet.
+func (w *walker) walking() bool {
+	x, y := w.pos()
+	return x != w.toX || y != w.toY
+}
+
+// walkTo starts a walk along path from the current cell.
+func (w *walker) walkTo(path []point) {
+	w.fromX, w.fromY = w.pos()
+	w.toX, w.toY = w.fromX, w.fromY
+	if len(path) > 0 {
+		w.toX, w.toY = path[len(path)-1].X, path[len(path)-1].Y
+	}
+	w.path, w.times = path, stepTimes(point{w.fromX, w.fromY}, path, w.walkSpeed())
+	w.walkStart = time.Now()
+}
+
+// standAt puts the unit at (x, y) with no walk.
+func (w *walker) standAt(x, y int) {
+	w.fromX, w.fromY, w.toX, w.toY = x, y, x, y
+	w.path, w.times = []point{}, nil
+}
+
 // stand puts sess at (x, y) with no walk.
 func (sess *mapSession) stand(x, y int) {
-	sess.fromX, sess.fromY, sess.toX, sess.toY = x, y, x, y
-	sess.path, sess.times = []point{}, nil
+	sess.standAt(x, y)
 	sess.walkID++
 }
 
@@ -237,9 +273,8 @@ func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	} else {
 		path = straightPath(fx, fy, x, y)
 	}
-	sess.fromX, sess.fromY, sess.toX, sess.toY = fx, fy, x, y
-	sess.path, sess.times = path, stepTimes(point{fx, fy}, path)
-	sess.walkStart = time.Now()
+	sess.walkTo(path)
+	sess.toX, sess.toY = x, y // the client's target, even when the path is empty
 	sess.walkID++
 	move := s.movePacket(sess)
 	// the first warp cell on the path ends the walk there (npc_touch_area on each step)
@@ -370,11 +405,16 @@ func (s *MapServer) broadcastLocked(sess *mapSession, b []byte) {
 
 // movePacket is ZC_NOTIFY_MOVE for sess's current walk. Caller holds s.mu.
 func (s *MapServer) movePacket(sess *mapSession) []byte {
+	return s.moveUnit(sess.char.AccountID, &sess.walker)
+}
+
+// moveUnit is ZC_NOTIFY_MOVE (0x86) for any unit's current walk. Caller holds s.mu.
+func (s *MapServer) moveUnit(id uint32, w *walker) []byte {
 	out := make([]byte, 16)
-	binary.LittleEndian.PutUint32(out[2:], sess.char.AccountID)
 	binary.LittleEndian.PutUint16(out, 0x0086)
-	copy(out[6:], encodeMove(sess.fromX, sess.fromY, sess.toX, sess.toY))
-	binary.LittleEndian.PutUint32(out[12:], uint32(sess.walkStart.Sub(s.start).Milliseconds()))
+	binary.LittleEndian.PutUint32(out[2:], id)
+	copy(out[6:], encodeMove(w.fromX, w.fromY, w.toX, w.toY))
+	binary.LittleEndian.PutUint32(out[12:], uint32(w.walkStart.Sub(s.start).Milliseconds()))
 	return out
 }
 

@@ -4,7 +4,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadMobs(t *testing.T) {
@@ -121,6 +123,101 @@ func TestMobView(t *testing.T) {
 	}
 }
 
+func TestMobModes(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "db", "pre-re", "mob_db.yml"), `
+Body:
+  - Id: 1
+    Ai: 02
+  - Id: 2
+    Ai: 08
+  - Id: 3
+  - Id: 4
+    Ai: 01
+    Modes:
+      NoRandomWalk: true
+  - Id: 5
+    Ai: 01
+    Modes:
+      CanMove: false
+`)
+	db, err := LoadMobDB(root, "pre-re")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int]uint32{1: 0x83, 2: 0x7085, 3: 0, 4: 0x81 | mdNoRandomWalk, 5: 0x80} {
+		if db[id].Mode != want {
+			t.Errorf("mob %d mode %#x want %#x", id, db[id].Mode, want)
+		}
+	}
+}
+
+func TestMobRandomWalk(t *testing.T) {
+	oldDB := mobDB
+	t.Cleanup(func() { mobDB = oldDB })
+	mobDB = map[int]*mobDef{1002: {Name: "Poring", HP: 50, WalkSpeed: 400, Mode: 0x83}, 1080: {Name: "Green Plant", HP: 10}}
+	rows := make([]string, 30)
+	for i := range rows {
+		rows[i] = strings.Repeat(".", 30)
+	}
+	m := testMaps(t, map[string][]string{"field": rows})["field"]
+
+	poring := &mob{ID: 7, Spawn: &mobSpawn{MobID: 1002}}
+	poring.speed = 400
+	poring.standAt(15, 15)
+	now := time.Now()
+	if poring.randomWalk(m, now) || poring.nextWalk.Sub(now) < 4*time.Second || poring.nextWalk.Sub(now) > 5*time.Second {
+		t.Fatalf("first look only schedules: %v", poring.nextWalk.Sub(now))
+	}
+	if poring.randomWalk(m, now.Add(time.Second)) {
+		t.Fatal("walked too early")
+	}
+	later := now.Add(6 * time.Second)
+	if !poring.randomWalk(m, later) {
+		t.Fatal("did not walk")
+	}
+	if abs(poring.toX-15) > 7 || abs(poring.toY-15) > 7 || (poring.toX == 15 && poring.toY == 15) || !poring.walking() {
+		t.Fatalf("walk to %d,%d", poring.toX, poring.toY)
+	}
+	if walk := poring.times[len(poring.times)-1]; poring.nextWalk.Sub(later) < 4*time.Second+walk {
+		t.Fatalf("next walk %v after a %v walk", poring.nextWalk.Sub(later), walk)
+	}
+	if poring.randomWalk(m, later.Add(time.Hour)) {
+		t.Fatal("walked while walking")
+	}
+
+	plant := &mob{ID: 8, Spawn: &mobSpawn{MobID: 1080}}
+	plant.standAt(5, 5)
+	for i := range 3 {
+		if plant.randomWalk(m, now.Add(time.Duration(i)*10*time.Second)) {
+			t.Fatal("a plant walked")
+		}
+	}
+
+	// mobAI sends the walk to whoever sees the monster
+	s := NewMapServer(NewCharServer(nil))
+	maps["mobfield"] = m
+	t.Cleanup(func() { delete(maps, "mobfield") })
+	walker := &mob{ID: 9, Spawn: &mobSpawn{MobID: 1002}}
+	walker.speed = 400
+	walker.standAt(15, 15)
+	walker.nextWalk = now.Add(-time.Second)
+	s.mobs["mobfield"] = []*mob{walker}
+	srv, cli := net.Pipe()
+	defer cli.Close()
+	sess := &mapSession{conn: srv, char: &Character{Map: "mobfield"}, seen: map[uint32]bool{9: true}}
+	sess.stand(15, 15)
+	s.sessions[sess] = struct{}{}
+	go func() {
+		s.mu.Lock()
+		s.mobAI(now)
+		s.mu.Unlock()
+	}()
+	if b := read(t, cli, 16); le.Uint16(b) != 0x86 || le.Uint32(b[2:]) != 9 || string(b[6:12]) != string(encodeMove(15, 15, walker.toX, walker.toY)) {
+		t.Fatalf("move % x", b)
+	}
+}
+
 // TestRathenaMobs loads the real monster database and spawns.
 func TestRathenaMobs(t *testing.T) {
 	root := os.Getenv("RATHENA_DIR")
@@ -131,8 +228,11 @@ func TestRathenaMobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := db[1002]; p == nil || p.Name != "Poring" || p.HP != 50 || p.Level != 1 || p.WalkSpeed != 400 {
+	if p := db[1002]; p == nil || p.Name != "Poring" || p.HP != 50 || p.Level != 1 || p.WalkSpeed != 400 || p.Mode != 0x83 {
 		t.Fatalf("poring %+v", p)
+	}
+	if plant := db[1080]; plant == nil || plant.Mode&mdCanMove != 0 {
+		t.Fatalf("green plant %+v", plant)
 	}
 	spawns, err := LoadMobSpawns(root, "pre-re", db)
 	if err != nil {

@@ -8,12 +8,13 @@ import (
 	"time"
 )
 
-// mob is a spawned monster (mob_data).
+// mob is a spawned monster (mob_data). Its walk and fields are guarded by MapServer.mu.
 type mob struct {
 	ID    uint32
 	Spawn *mobSpawn
-	X, Y  int
 	HP    int
+	walker
+	nextWalk time.Time // next random walk; zero until a player first sees it
 }
 
 func (mb *mob) def() *mobDef { return mobDB[mb.Spawn.MobID] }
@@ -43,9 +44,11 @@ func (s *MapServer) spawnMap(mapName string) {
 	spawns := mobSpawns[mapName]
 	for i := range spawns {
 		for range spawns[i].Num {
-			mb := &mob{ID: s.nextObjID, Spawn: &spawns[i], HP: mobDB[spawns[i].MobID].HP}
+			d := mobDB[spawns[i].MobID]
+			mb := &mob{ID: s.nextObjID, Spawn: &spawns[i], HP: d.HP}
+			mb.speed = d.WalkSpeed
 			s.nextObjID++
-			mb.X, mb.Y = spawnCell(m, mb.Spawn)
+			mb.standAt(spawnCell(m, mb.Spawn))
 			list = append(list, mb)
 		}
 	}
@@ -99,7 +102,8 @@ func mobUnit(mb *mob) []byte {
 	le.PutUint32(b[5:], mb.ID)
 	le.PutUint16(b[13:], uint16(d.WalkSpeed))
 	le.PutUint16(b[23:], uint16(mb.Spawn.MobID))
-	copy(b[63:66], encodePosDir(mb.X, mb.Y, 0))
+	x, y := mb.pos()
+	copy(b[63:66], encodePosDir(x, y, 0))
 	le.PutUint16(b[69:], uint16(mb.level()))
 	le.PutUint32(b[73:], uint32(d.HP)) // battle_config monster_hp_bars_info
 	le.PutUint32(b[77:], uint32(mb.HP))
@@ -126,10 +130,14 @@ func (s *MapServer) viewPackets(sess *mapSession) []byte {
 	x, y := sess.pos()
 	var out []byte
 	for _, mb := range s.mobs[sess.char.Map] {
-		in := abs(mb.X-x) <= areaSize && abs(mb.Y-y) <= areaSize
+		mx, my := mb.pos()
+		in := abs(mx-x) <= areaSize && abs(my-y) <= areaSize
 		switch {
 		case in && !sess.seen[mb.ID]:
 			out = append(out, mobUnit(mb)...)
+			if mb.walking() { // the client finishes the walk from where it is told it started
+				out = append(out, s.moveUnit(mb.ID, &mb.walker)...)
+			}
 			sess.seen[mb.ID] = true
 		case !in && sess.seen[mb.ID]:
 			out = append(out, vanish(mb.ID, 0)...)
@@ -139,10 +147,11 @@ func (s *MapServer) viewPackets(sess *mapSession) []byte {
 	return out
 }
 
-// ViewLoop refreshes every player's view each interval.
-func (s *MapServer) ViewLoop(interval time.Duration) {
-	for range time.Tick(interval) {
+// UnitLoop runs the monsters and refreshes every player's view each interval (MIN_MOBTHINKTIME, 100 ms).
+func (s *MapServer) UnitLoop(interval time.Duration) {
+	for now := range time.Tick(interval) {
 		s.mu.Lock()
+		s.mobAI(now)
 		for sess := range s.sessions {
 			if b := s.viewPackets(sess); len(b) > 0 {
 				sess.conn.Write(b) // a dead peer's own read loop will clean it up
@@ -150,6 +159,91 @@ func (s *MapServer) ViewLoop(interval time.Duration) {
 		}
 		s.mu.Unlock()
 	}
+}
+
+// mobAI runs the monsters players can see: idle ones walk somewhere random now and then, and whoever sees
+// them gets the move. Monsters out of every player's sight stay put. Caller holds s.mu.
+// shortcut: only random walking; no targets, chasing, attacks or skills yet (mob_ai_sub_hard).
+func (s *MapServer) mobAI(now time.Time) {
+	viewers := map[uint32][]*mapSession{}
+	maps := map[string]bool{}
+	for sess := range s.sessions {
+		if sess.warping {
+			continue
+		}
+		maps[sess.char.Map] = true
+		for id := range sess.seen {
+			viewers[id] = append(viewers[id], sess)
+		}
+	}
+	for name := range maps {
+		m := lookupMap(name)
+		for _, mb := range s.mobs[name] {
+			if len(viewers[mb.ID]) == 0 || !mb.randomWalk(m, now) {
+				continue
+			}
+			move := s.moveUnit(mb.ID, &mb.walker)
+			for _, v := range viewers[mb.ID] {
+				v.conn.Write(move)
+			}
+		}
+	}
+}
+
+const (
+	minRandomWalkTime = 4000 * time.Millisecond // rathena MIN_RANDOMWALKTIME
+	randomWalkRange   = 7                       // mob_randomwalk's d: up to 7 cells each way
+)
+
+// randomWalk is mob_randomwalk: once its time comes, an idle monster that can move walks to a random reachable
+// cell within 7 cells, and waits 4-5 s after arriving before the next one. It reports whether a walk started.
+func (mb *mob) randomWalk(m *gameMap, now time.Time) bool {
+	d := mb.def()
+	if m == nil || d.Mode&mdCanMove == 0 || d.Mode&mdNoRandomWalk != 0 {
+		return false
+	}
+	if mb.nextWalk.IsZero() {
+		mb.nextWalk = now.Add(minRandomWalkTime + rand.N(time.Second))
+		return false
+	}
+	if now.Before(mb.nextWalk) || mb.walking() {
+		return false
+	}
+	const r, n = randomWalkRange, 2*randomWalkRange + 1
+	x0, y0 := mb.pos()
+	dx, dy := rand.IntN(n)-r, rand.IntN(n)-r
+	dir := rand.IntN(4) // which way to look on, so monsters do not drift into one corner
+	for range n * n {
+		x, y := x0+dx, y0+dy
+		if (x != x0 || y != y0) && m.walkable(x, y) {
+			if path, ok := m.findPath(x0, y0, x, y); ok && len(path) > 0 {
+				mb.walkTo(path)
+				mb.nextWalk = now.Add(minRandomWalkTime + rand.N(time.Second) + mb.times[len(mb.times)-1])
+				return true
+			}
+		}
+		// try the cell 7 further on, wrapping around the square, rather than the next one (sticks to walls)
+		a, b := &dx, &dy
+		if dir >= 2 {
+			a, b = &dy, &dx
+		}
+		if dir%2 == 0 {
+			if *a += r; *a > r {
+				*a -= n
+				if *b += r; *b > r {
+					*b -= n
+				}
+			}
+		} else {
+			if *a -= r; *a < -r {
+				*a += n
+				if *b -= r; *b < -r {
+					*b += n
+				}
+			}
+		}
+	}
+	return false
 }
 
 // mobAt finds a monster on a map by ID. Caller holds s.mu.
