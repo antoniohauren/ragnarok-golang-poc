@@ -28,6 +28,7 @@ var mapPacketLen = map[uint16]int{
 	0x018a: 4,  // CZ_REQ_DISCONNECT
 	0x00b2: 3,  // CZ_RESTART
 	0x0112: 4,  // CZ_UPGRADE_SKILLLEVEL
+	0x0438: 10, // CZ_USE_SKILL2
 	0x00bb: 5,  // CZ_STATUS_CHANGE
 	0x0998: 8,  // CZ_REQ_WEAR_EQUIP
 	0x00ab: 4,  // CZ_REQ_TAKEOFF_EQUIP
@@ -146,6 +147,11 @@ type mapSession struct {
 	attackContinue bool      // keep attacking (CZ_REQUEST_ACT2 action 7)
 	attackableAt   time.Time // end of the last attack's delay
 	attackSeq      int       // bumped by each attack request or cancel, so stale attack timers do nothing
+	// skill state, guarded by MapServer.mu
+	canActAt time.Time  // canact_tick: no skill before this
+	cast     *skillCast // the skill being cast, nil when none
+	castSeq  int        // numbers the casts
+	step     *skillStep // a skill waiting for the walk to bring its target in range
 }
 
 // walker is a unit's current walk, guarded by MapServer.mu: the client finds the same path and animates it,
@@ -277,6 +283,8 @@ func (s *MapServer) dispatch(sess *mapSession, p []byte) error {
 		return s.restart(sess, p[2])
 	case 0x0112:
 		return s.skillUp(sess, le.Uint16(p[2:]))
+	case 0x0438:
+		return s.useSkill(sess, int(le.Uint16(p[2:])), le.Uint16(p[4:]), le.Uint32(p[6:]))
 	case 0x018a:
 		return errors.New("client quit")
 	}
@@ -290,7 +298,8 @@ func (s *MapServer) walk(sess *mapSession, p []byte) error {
 	x := int(p[2])<<2 | int(p[3]>>6)
 	y := int(p[3]&0x3f)<<4 | int(p[4]>>4)
 	s.mu.Lock()
-	if sess.warping || sess.dead || sess.sitting { // unit_can_move: not while sitting
+	// unit_can_move: not while sitting; unit_walktoxy: not while casting
+	if sess.warping || sess.dead || sess.sitting || sess.cast != nil {
 		s.mu.Unlock()
 		return nil
 	}
@@ -368,6 +377,8 @@ func (s *MapServer) changeMap(sess *mapSession, mapName string, x, y int) error 
 	sess.sitting = false
 	sess.seen = nil // the client forgets every unit when it loads a map
 	sess.stopAttack()
+	s.castCancel(sess, false) // unit_remove_map: no one on the old map needs to see it
+	sess.step = nil
 	s.Char.mu.Lock() // order s.mu -> Char.mu, as in idleUnit; Map is read under either
 	sess.char.Map, sess.char.X, sess.char.Y = mapName, x, y
 	s.Char.mu.Unlock()

@@ -187,9 +187,19 @@ func TestRathenaSkillDB(t *testing.T) {
 	for id, want := range map[uint16]*skillDef{skNVBasic: skillDB[skNVBasic], skNVFirstAid: skillDB[skNVFirstAid]} {
 		got := db[id]
 		if got.Name != want.Name || got.MaxLevel != want.MaxLevel || got.Inf != want.Inf || got.sp(1) != want.sp(1) ||
-			got.Quest != want.Quest {
+			got.Quest != want.Quest || got.NoDamage != want.NoDamage || got.Type != want.Type ||
+			got.hits(1) != want.hits(1) || got.CastCancel != want.CastCancel {
 			t.Fatalf("skill %d: got %+v want %+v", id, got, want)
 		}
+	}
+	// the skills with an implementation are the ones they should be
+	if bash := db[skSMBash]; bash.Name != "SM_BASH" || bash.Type != skillTypeWeapon || bash.NoDamage || bash.range2(1) != 1 ||
+		bash.sp(10) != 15 || !bash.weaponOK(wFist) || !bash.weaponOK(w1hSword) || bash.weaponOK(wBow) {
+		t.Fatalf("bash %+v", bash)
+	}
+	if bolt := db[skillByNameIn(db, "MG_FIREBOLT")]; bolt.Type != skillTypeMagic || bolt.castTime(1) != 700 ||
+		bolt.delay(1) != 1000 || bolt.hits(3) != 3 {
+		t.Fatalf("fire bolt %+v", bolt)
 	}
 	trees, err := LoadSkillTree(root, "pre-re", indexSkillNames(db))
 	if err != nil {

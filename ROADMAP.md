@@ -26,16 +26,17 @@ classe → equipar → interagir com NPCs → jogar em grupo).
 - [x] Regen natural de HP/SP; sentar e levantar (#10)
 - [x] Árvore e lista de skills, gastar pontos, Habilidade Básica 3 para sentar, `@exp` (#11)
 - [x] Padrão de desenvolvimento no `CLAUDE.md` (#12)
+- [x] Usar skills (Primeiros Socorros, Golpe Fulminante), `@useskill`, troca de classe por `@job`, munição no
+  slot de munição (#14)
 
 ## Fase 2 — Skills (atual)
 
-1. [ ] **Usar skills**: o fluxo comum (pedido do cliente, alcance, gasto de SP, tempo de conjuração, delay
-   depois da skill, falhas) com duas skills de teste: **Primeiros Socorros** (`NV_FIRSTAID`, cura em si mesmo) e
-   **Golpe Fulminante** (`SM_BASH`, dano em alvo). rAthena: `clif_parse_UseSkillToId`, `unit_skilluse_id`,
-   `skill_castend_nodamage_id`, `skill_castend_damage_id`, `skill_attack`, `clif_skill_damage`.
-   Destrava: todas as outras skills.
-2. [ ] **Troca de classe**: Aprendiz → primeira classe (Habilidade Básica 9, nível de classe 10), começando por um
-   comando `@job`; depois o NPC. rAthena: `pc_jobchange`. Destrava: as árvores das outras classes.
+1. [ ] **Resto do fluxo de skills**: delay para andar depois da skill (`default_walk_delay` +
+   `AfterCastWalkDelay`), cooldowns, linha de visão (`skill_wall_check`), skills no chão
+   (`CZ_USE_SKILL_TOGROUND2`), skills mágicas e "misc" (`battle_calc_magic_attack`, `battle_calc_misc_attack`).
+2. [ ] **Troca de classe pelo NPC**: requisitos (Habilidade Básica 9, nível de classe 10) e o NPC (depende da
+   Fase 4); na troca, desequipar o que a classe não pode usar (`pc_isequip`) e `pc_resetstate` quando o nível de
+   base passa do máximo.
 3. [ ] **Skills passivas** que mudam status ou regen: Perícia com Espada (`SM_SWORD`), Recuperar HP
    (`SM_RECOVERY`), Recuperar SP (`MG_SRECOVERY`), Fé, etc. Também resolve o `shortcut` de regen sem skills.
 4. [ ] **Skills de primeira classe**, uma classe por PR: Espadachim (Provocar, Impacto Explosivo, Vigor),
@@ -46,7 +47,8 @@ classe → equipar → interagir com NPCs → jogar em grupo).
 
 1. [ ] **Status changes** (efeitos com duração: Provocar, Bênção, Agilidade, veneno, atordoamento...), com ícone
    no cliente e fim por tempo. rAthena: `status_change_start`, `status_change_end`, `clif_status_change`.
-2. [ ] **Combate completo**: críticos, elemento da arma/armadura, tamanho e raça (as tabelas já são carregadas
+2. [ ] **Combate completo**: gastar munição em ataques e skills (Justiceiro, Arqueiro) e checar se combina com a
+   arma; críticos, elemento da arma/armadura, tamanho e raça (as tabelas já são carregadas
    em `battledb.go`), mão esquerda, flechas.
 3. [ ] **Limite de peso** ao pegar/receber itens (`item.go` ainda não limita) e penalidades de 50%/90%.
 4. [ ] **Motor de script mínimo para itens**: `bonus` de equipamentos e cartas, `percentheal`, refino. Destrava a
