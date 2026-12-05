@@ -62,7 +62,7 @@ func TestMapEnter(t *testing.T) {
 	if b := read(t, m, 6); le.Uint16(b) != 0xbc || b[4] != 1 || b[5] != 2 {
 		t.Fatalf("status up: % x", b)
 	}
-	read(t, m, 328)
+	read(t, m, 44+3*8)
 	m.Write([]byte{0xbb, 0x00, spZeny, 0x00, 1})
 	if b := read(t, m, 6); le.Uint16(b) != 0xbc || b[4] != 0 {
 		t.Fatalf("bad status up: % x", b)
@@ -147,7 +147,10 @@ func TestStatusUp(t *testing.T) {
 	if b := read(t, cli, 6); b[4] != 1 || b[5] != 11 {
 		t.Fatalf("ack % x", b)
 	}
-	read(t, cli, 328)
+	b := read(t, cli, 44+3*8) // ZC_STATUS + status point, ustr, max weight; no SP_BASELEVEL (level-up effect)
+	if le.Uint16(b) != 0xbd || le.Uint16(b[44+2:]) != spStatusPoint || le.Uint16(b[52+2:]) != spUStr || le.Uint16(b[60+2:]) != spMaxWeight {
+		t.Fatalf("update % x", b)
+	}
 	if c.Str != 11 || c.StatusPoint != 1 {
 		t.Fatalf("str %d points %d", c.Str, c.StatusPoint)
 	}

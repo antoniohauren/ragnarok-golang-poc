@@ -140,7 +140,11 @@ func (s *MapServer) statusUp(sess *mapSession, id uint16, amount int) error {
 	var out []byte
 	if ok {
 		ack[4], ack[5] = 1, *stat
-		out = append(ack, statusPackets(c)...) // resend all so derived values (ATK, HIT, weight...) refresh
+		// only what a stat raise changes: resending SP_BASELEVEL makes the client play the level-up effect
+		out = append(ack, zcStatus(c)...)
+		out = append(out, parChange(spStatusPoint, int32(c.StatusPoint))...)
+		out = append(out, parChange(uint16(spUStr+id-spStr), int32(statCost(int(*stat))))...)
+		out = append(out, parChange(spMaxWeight, maxWeight(c))...)
 	} else {
 		out = ack
 	}
